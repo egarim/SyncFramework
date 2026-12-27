@@ -395,6 +395,9 @@ namespace BIT.Data.Sync.EfCore
                 {
                     item.Value = columnModification.OriginalValue;
                 }
+                // The payload cannot carry an enum type; send what the database stores.
+                if (item.Value is Enum value)
+                    item.Value = columnModification.TypeMapping.Converter?.ConvertToProvider(value) ?? Convert.ChangeType(value, Enum.GetUnderlyingType(value.GetType()));
                 parameters.Add(item);
             }
 
