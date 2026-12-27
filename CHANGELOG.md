@@ -11,7 +11,12 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 - `OrderScenarioTests`: a mobile order app with an office client and three offline phones, lost connections and repeated pushes (#44). Tests marked `KnownIssue` show open problems and fail once the problem is fixed, so the mark gets removed.
 - GitHub Actions workflow that runs the core and EF Core tests on every pull request, with SQL Server, PostgreSQL and MySQL.
 
+- `DeltaProcessorBase.DeltaProblem`: tells the application when an update or delete matches no row, or a delta fails, and lets it stop or continue (#48).
+- `EfDeltaProcessor.TrackAppliedDeltas` (on by default) remembers the applied deltas in a new table, `BitSyncAppliedDeltas`, in the data database. Turn it off when the database user may not create tables (#46).
+
 ### Changed
+- `EfDeltaProcessor` throws `DeltaProcessingException`, which names the delta and holds the original error as `InnerException`, instead of the provider's exception. Code that catches `DbException` around a pull must catch it instead (#48).
+- `EfDeltaProcessor` raises `ProcessedDelta` once per delta, after it is committed, instead of once per command (#46).
 - `EfDeltaStore.SaveDeltasAsync` raises `SavingDelta` for the whole batch before it saves, and `SavedDelta` after all of it is saved. With an `EfSequenceService` on the same database, a batch is saved completely or not at all.
 - New delta databases get a unique index on `DeltaId`. Existing ones keep working without it, but looking for repeated deltas is slower and only one server process at a time is protected. To add it, first remove repeated deltas, then:
   - SQLite and PostgreSQL: `CREATE UNIQUE INDEX "IX_Deltas_DeltaId" ON "Deltas" ("DeltaId");`
@@ -21,6 +26,8 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 ### Fixed
 - A push repeated after a lost reply was stored twice, and other clients then failed on the second copy. Delta stores now keep one copy per `DeltaId` and the repeated push succeeds (#45).
 - With two pushes at once, a client could pull the higher index before the lower one was saved and never receive the lower one. Indexes now become visible in order (#47).
+- An interrupted pull could leave an order without all its lines, and the next pull then failed on what was already there. Each delta is applied completely or not at all, and only once (#46).
+- A failed fetch was reported as "Nothing to receive"; `PullAsync` now keeps the error message (#48).
 - `EfDeltaStore` returned deltas in no defined order; every fetch is now sorted by index (#47).
 
 ---
