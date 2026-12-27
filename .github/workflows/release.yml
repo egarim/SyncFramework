@@ -1,15 +1,16 @@
 name: Release
 
-# A tag such as v4.0.0 builds the packages and makes a GitHub release with them.
+# Started by hand on main. Tests are green there; this builds the packages, and makes the tag and the GitHub release with them.
+# The version is the one in src/Directory.Build.props, and the notes are its section of the changelog.
 on:
-  push:
-    tags: ["v*"]
+  workflow_dispatch:
 
 permissions:
   contents: write
 
 jobs:
   release:
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -17,15 +18,15 @@ jobs:
       - uses: actions/setup-dotnet@v4
         with:
           dotnet-version: 10.0.x
-      - name: The tag must match the version
-        run: grep -q "<BitDataSyncNugetVersion>${GITHUB_REF_NAME#v}<" src/Directory.Build.props
+      - name: Notes
+        run: |
+          version=$(sed -n 's:.*<BitDataSyncNugetVersion>\(.*\)</BitDataSyncNugetVersion>.*:\1:p' src/Directory.Build.props)
+          echo "VERSION=$version" >> "$GITHUB_ENV"
+          tr -d '\r' < CHANGELOG.md | awk -v v="## [BIT.Data.Sync $version " 'index($0, v) == 1 { on = 1; next } on && /^(---|## )/ { exit } on' > notes.md
+          test -s notes.md
       - name: Pack
         run: src/pack.sh packages
       - name: Release
         env:
           GH_TOKEN: ${{ github.token }}
-        run: |
-          # The notes are the section of this version in the changelog.
-          awk -v v="[BIT.Data.Sync ${GITHUB_REF_NAME#v} " 'index($0, "## " v) == 1 { on = 1; next } on && /^(---|## )/ { exit } on' CHANGELOG.md > notes.md
-          test -s notes.md
-          gh release create "$GITHUB_REF_NAME" packages/*.nupkg --title "SyncFramework ${GITHUB_REF_NAME#v}" --notes-file notes.md
+        run: gh release create "v$VERSION" packages/*.nupkg --target "$GITHUB_SHA" --title "SyncFramework $VERSION" --notes-file notes.md
