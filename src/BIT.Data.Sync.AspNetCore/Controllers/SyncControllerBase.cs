@@ -1,5 +1,6 @@
 ﻿
 using BIT.Data.Sync.Server;
+using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.Extensions.Logging;
 using System;
@@ -8,6 +9,7 @@ using System.Diagnostics;
 using System.IO;
 using System.Linq;
 using System.Runtime.Serialization.Json;
+using System.Security.Claims;
 using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
@@ -50,13 +52,26 @@ namespace BIT.Data.Sync.AspNetCore.Controllers
             var policy = HttpContext.RequestServices.GetService<ISyncAccessPolicy>();
             if (policy == null)
                 return SyncAccessResult.Allow(null);
-            var result = await policy.AuthorizeAsync(new SyncAccessRequest(operation, nodeId, identity, HttpContext.User), HttpContext.RequestAborted);
+            var result = await policy.AuthorizeAsync(new SyncAccessRequest(operation, nodeId, identity, await GetCallerAsync()), HttpContext.RequestAborted);
             if (result.Status != SyncAccessStatus.Allowed)
             {
                 Response.StatusCode = result.Status == SyncAccessStatus.NotAuthenticated ? 401 : 403;
                 _logger.LogWarning("{Operation} on node {NodeId} refused: {Reason}", operation, nodeId, result.Reason);
             }
             return result;
+        }
+
+        // A device token is checked here and not through the application's default login, which it must not replace.
+        private async Task<ClaimsPrincipal> GetCallerAsync()
+        {
+            var schemes = HttpContext.RequestServices.GetService<IAuthenticationSchemeProvider>();
+            if (schemes == null || await schemes.GetSchemeAsync(SyncDeviceToken.Scheme) == null)
+                return HttpContext.User;
+            var result = await HttpContext.AuthenticateAsync(SyncDeviceToken.Scheme);
+            if (result.Succeeded)
+                return result.Principal;
+            // With a token that is not valid the caller is nobody, even when it also has another login.
+            return result.None ? HttpContext.User : new ClaimsPrincipal();
         }
 
         [HttpPost(nameof(Push))]

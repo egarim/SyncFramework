@@ -138,14 +138,13 @@ string hash = SyncDeviceToken.Hash(token);
 // Server
 builder.Services.AddSyncDeviceLogin(new InMemorySyncDeviceStore()   // or your own ISyncDeviceStore
     .Add(new SyncDevice { Identity = "Phone1", Nodes = { "Orders" } }, hash));
-app.UseAuthentication();   // before MapControllers
 
 // Device
 var client = new SyncFrameworkHttpClient("https://example.com/sync/", "Orders");
 client.SetDeviceToken(token);
 ```
 
-With the login of your own application, such as JWT, call `AddSyncAccessControl()` and put the claims of `SyncClaims` into the token.
+With the login of your own application, such as JWT, call `AddSyncAccessControl()`, put the claims of `SyncClaims` into the token, and call `UseAuthentication()` before `MapControllers()`.
 
 Either way a device can only push and fetch as itself, on its own nodes. A refused device gets a response with `AccessDenied`, and its changes stay in its delta store.
 

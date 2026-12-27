@@ -94,12 +94,14 @@ namespace Microsoft.AspNetCore.Builder
 
         /// <summary>
         /// Turns device login on with one token per device, for servers without a login of their own. Devices send
-        /// <c>Authorization: SyncDevice {token}</c>. The application must call UseAuthentication before its endpoints.
+        /// <c>Authorization: SyncDevice {token}</c>. The sync controller checks it; the default login of the application, if it
+        /// has one, does not change.
         /// </summary>
         public static IServiceCollection AddSyncDeviceLogin(this IServiceCollection serviceCollection, ISyncDeviceStore devices)
         {
             serviceCollection.AddSingleton(devices ?? throw new ArgumentNullException(nameof(devices)));
-            serviceCollection.AddAuthentication(SyncDeviceToken.Scheme)
+            // No default scheme here: it would replace the one of the application.
+            serviceCollection.AddAuthentication()
                 .AddScheme<AuthenticationSchemeOptions, SyncDeviceTokenHandler>(SyncDeviceToken.Scheme, null);
             return serviceCollection.AddSyncAccessControl();
         }

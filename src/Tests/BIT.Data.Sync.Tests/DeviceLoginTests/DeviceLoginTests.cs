@@ -3,6 +3,7 @@ using BIT.Data.Sync.Client;
 using BIT.Data.Sync.Imp;
 using BIT.Data.Sync.Server;
 using BIT.Data.Sync.Tests.Controllers;
+using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.TestHost;
@@ -126,6 +127,22 @@ namespace BIT.Data.Sync.Tests.DeviceLoginTests
             Assert.AreEqual(HttpStatusCode.Unauthorized, await RegisterAsync(null));
             Assert.AreEqual(HttpStatusCode.Forbidden, await RegisterAsync(phoneToken));
             Assert.AreEqual(HttpStatusCode.OK, await RegisterAsync(officeToken));
+        }
+
+        [Test]
+        public async Task TheLoginOfTheApplicationStaysTheDefault()
+        {
+            host.Dispose();
+            host = StartServer(services =>
+            {
+                services.AddAuthentication("App").AddCookie("App");
+                services.AddSyncDeviceLogin(devices);
+            });
+
+            var scheme = await host.Services.GetRequiredService<IAuthenticationSchemeProvider>().GetDefaultAuthenticateSchemeAsync();
+            Assert.AreEqual("App", scheme.Name);
+            Assert.IsTrue((await Client(phoneToken).PushAsync(new[] { DeltaOf("Phone1") })).Success, "the device token works next to it");
+            Assert.IsTrue((await Client(null).PushAsync(new[] { DeltaOf("Phone1") })).AccessDenied);
         }
 
         [Test]
