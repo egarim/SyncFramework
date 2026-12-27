@@ -149,6 +149,23 @@ With the login of your own application, such as JWT, call `AddSyncAccessControl(
 
 Either way a device can only push and fetch as itself, on its own nodes. A refused device gets a response with `AccessDenied`, and its changes stay in its delta store.
 
+### Which tables a device may write
+
+With device login on, and clients that write row changes (`AddRowChangeDeltas`), a node can check what each device changes:
+
+```csharp
+var rules = new TableWriteRules();
+rules.ForGroup("Phones")
+    .Allow("Orders", TableOperations.Insert | TableOperations.Update)
+    .Allow("OrderLines", TableOperations.Insert)
+    .Allow("StockMovements", TableOperations.Insert);
+rules.ForDevice("Office").AllowEverything();
+
+node.Guards.Add(rules);
+```
+
+What no rule allows is refused, the whole delta or nothing. The push still succeeds, so one refused change does not hold back the others; the response lists it in `RefusedDeltas` with the reason.
+
 ### In-process server (tests, simulations)
 
 The server needs no HTTP. `SyncFrameworkInMemoryClient` talks to an `ISyncFrameworkServer` in the same process and behaves like the HTTP client:

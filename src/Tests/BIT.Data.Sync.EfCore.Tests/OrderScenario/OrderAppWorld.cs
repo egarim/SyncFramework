@@ -37,16 +37,21 @@ namespace BIT.Data.Sync.EfCore.Tests.OrderScenario
             NewServerContext = () => new DeltaDbContext(serverOptions);
             serverSequence ??= factory => new EfSequenceService(new YearSequencePrefixStrategy(), factory);
             ServerStore = new EfDeltaStore(NewServerContext, serverSequence(NewServerContext));
-            var server = new SyncFrameworkServer(new SyncServerNode(ServerStore, null, NodeId));
+            ServerNode = new SyncServerNode(ServerStore, null, NodeId);
+            var server = new SyncFrameworkServer(ServerNode);
 
             Device NewDevice(string name) => new Device(name, format, ConnectionString(name + "-data"), ConnectionString(name + "-deltas"),
-                new UnreliableConnection(new SyncFrameworkInMemoryClient(server, NodeId)));
+                new UnreliableConnection(new SyncFrameworkInMemoryClient(server, NodeId)
+                {
+                    Device = new SyncDevice { Identity = name, Groups = { name.StartsWith("Phone") ? "Phones" : "Desks" } }
+                }));
             Office = NewDevice("Office");
             Phones = new[] { NewDevice("Phone1"), NewDevice("Phone2"), NewDevice("Phone3") };
         }
 
         public Func<DeltaDbContext> NewServerContext { get; }
         public EfDeltaStore ServerStore { get; }
+        public SyncServerNode ServerNode { get; }
         public Device Office { get; }
         public IReadOnlyList<Device> Phones { get; }
         public IEnumerable<Device> Devices => new[] { Office }.Concat(Phones);

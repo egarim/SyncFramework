@@ -27,17 +27,18 @@ namespace BIT.Data.Sync.Client
         /// <summary>The node on the server this client pushes to and fetches from (the HTTP client's "NodeId" header).</summary>
         public string ServerNodeId { get; }
 
+        /// <summary>
+        /// The device that this client stands for, for the guards of the node. Null (the default) as without device login.
+        /// </summary>
+        public SyncDevice Device { get; set; }
+
         public async Task<PushOperationResponse> PushAsync(IEnumerable<IDelta> Deltas, CancellationToken cancellationToken)
         {
             var response = new PushOperationResponse { ServerNodeId = ServerNodeId };
             try
             {
                 var copies = Deltas.Select(d => (IDelta)new Delta(d)).ToList();
-                response.ClientNodeId = copies.FirstOrDefault()?.Identity;
-                await _server.SaveDeltasAsync(ServerNodeId, copies, cancellationToken).ConfigureAwait(false);
-                response.ProcessedDeltasIds.AddRange(copies.Select(d => d.DeltaId));
-                response.Success = true;
-                response.Message = $"Push to node:{ServerNodeId}{Environment.NewLine}Deltas Received:{copies.Count}{Environment.NewLine}Identity:{response.ClientNodeId}";
+                response = await _server.PushAsync(ServerNodeId, copies, Device, cancellationToken).ConfigureAwait(false);
             }
             catch (OperationCanceledException)
             {
