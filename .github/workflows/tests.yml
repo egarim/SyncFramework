@@ -1,0 +1,26 @@
+name: Tests
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 10.0.x
+      # Only the packages and their tests: the Studio needs a DevExpress feed.
+      # Tests that need SQL Server, PostgreSQL or MySQL are skipped here.
+      - name: Core tests
+        run: dotnet test src/Tests/BIT.Data.Sync.Tests/BIT.Data.Sync.Tests.csproj --logger "console;verbosity=normal"
+      - name: EF Core tests
+        if: ${{ !cancelled() }}
+        run: dotnet test src/Tests/BIT.Data.Sync.EfCore.Tests/BIT.Data.Sync.EfCore.Tests.csproj --logger "console;verbosity=normal"
