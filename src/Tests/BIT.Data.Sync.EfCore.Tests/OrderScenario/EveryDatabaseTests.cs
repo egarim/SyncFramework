@@ -9,6 +9,7 @@ using BIT.Data.Sync.Server;
 using BIT.EfCore.Sync;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
+using MySql.EntityFrameworkCore.Extensions;
 using NUnit.Framework;
 using System;
 using System.Collections.Generic;
