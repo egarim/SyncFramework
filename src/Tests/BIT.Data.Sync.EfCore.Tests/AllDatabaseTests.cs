@@ -76,6 +76,10 @@ namespace BIT.Data.Sync.EfCore.Tests
             node_CContextOptionBuilder.UseMySQL(MySQLSyncFrameworkTestCnx);
         }
 
+        // The switch is static: left on, every store that a later test opens would erase its own database.
+        [TearDown]
+        public void TurnOffEnsureDeleted() => EfDeltaStore.EnsureDeleted = false;
+
         private void LoadConnectionStrings()
         {
             SqlServerSyncFrameworkTestCnx = Environment.GetEnvironmentVariable(nameof(SqlServerSyncFrameworkTestCnx));
