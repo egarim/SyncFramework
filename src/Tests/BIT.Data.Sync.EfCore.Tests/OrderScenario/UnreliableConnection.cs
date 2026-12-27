@@ -18,7 +18,7 @@ namespace BIT.Data.Sync.EfCore.Tests.OrderScenario
     /// <summary>
     /// The connection of one device. It fails as <see cref="SyncFrameworkHttpClient"/> does: with a response whose Success is false.
     /// </summary>
-    public class UnreliableConnection : ISyncFrameworkClient
+    public class UnreliableConnection : ISyncFrameworkClient, ISyncSnapshotClient
     {
         private readonly ISyncFrameworkClient inner;
 
@@ -43,6 +43,12 @@ namespace BIT.Data.Sync.EfCore.Tests.OrderScenario
 
         public Task<FetchOperationResponse> FetchAsync(string startIndex, string identity, CancellationToken cancellationToken)
             => inner.FetchAsync(startIndex, identity, cancellationToken);
+
+        public Task<SnapshotOperationResponse> GetSnapshotAsync(string identity, CancellationToken cancellationToken)
+            => ((ISyncSnapshotClient)inner).GetSnapshotAsync(identity, cancellationToken);
+
+        public Task DownloadSnapshotAsync(string identity, string snapshotId, long from, System.IO.Stream destination, CancellationToken cancellationToken)
+            => ((ISyncSnapshotClient)inner).DownloadSnapshotAsync(identity, snapshotId, from, destination, cancellationToken);
 
         public Task<FetchOperationResponse> HandShake(CancellationToken cancellationToken) => inner.HandShake(cancellationToken);
     }
