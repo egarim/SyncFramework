@@ -81,7 +81,7 @@ namespace BIT.Data.Sync.Client
     /// <summary>
     /// The database seen through one route: same data and identity, the route's delta store and client.
     /// </summary>
-    internal class RouteClientSyncDatabase : IClientSyncDatabase
+    internal class RouteClientSyncDatabase : IClientSyncDatabase, IDeltaOutbox
     {
         private readonly IClientSyncDatabase database;
         private readonly DeltaRoute route;
@@ -96,5 +96,8 @@ namespace BIT.Data.Sync.Client
         public IDeltaStore DeltaStore => route.DeltaStore;
         public ISyncFrameworkClient SyncFrameworkClient => route.SyncFrameworkClient;
         public string Identity => database.Identity;
+
+        public Task FlushDeltasAsync(CancellationToken cancellationToken = default)
+            => (database as IDeltaOutbox)?.FlushDeltasAsync(cancellationToken) ?? Task.CompletedTask;
     }
 }

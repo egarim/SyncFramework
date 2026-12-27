@@ -13,8 +13,12 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 - `DeltaProcessorBase.DeltaProblem`: tells the application when an update or delete matches no row, or a delta fails, and lets it stop or continue (#48).
 - `EfDeltaProcessor.TrackAppliedDeltas` (on by default) remembers the applied deltas in a new table, `BitSyncAppliedDeltas`, in the data database. Turn it off when the database user may not create tables (#46).
+- `SyncFrameworkDbContext.UseDeltaOutbox` (on by default) saves each change and its delta in one transaction, through a new table, `BitSyncOutbox`, in the data database. Turn it off when the database user may not create tables (#71).
+- `IDeltaOutbox.FlushDeltasAsync`: moves waiting deltas to their delta stores. A push does it first (#71).
 
 ### Changed
+- Inside a transaction of the application, the delta reaches the delta store at the next save or push after the commit, no longer during `SaveChanges` (#71).
+- When the delta store fails, `SaveChanges` succeeds, because the change and its delta are safe in the outbox. The next save or push tries again, and a push throws the error (#71).
 - `EfDeltaProcessor` throws `DeltaProcessingException`, which names the delta and holds the original error as `InnerException`, instead of the provider's exception. Code that catches `DbException` around a pull must catch it instead (#48).
 - `EfDeltaProcessor` raises `ProcessedDelta` once per delta, after it is committed, instead of once per command (#46).
 - `EfDeltaStore.SaveDeltasAsync` raises `SavingDelta` for the whole batch before it saves, and `SavedDelta` after all of it is saved. With an `EfSequenceService` on the same database, a batch is saved completely or not at all.
@@ -24,6 +28,7 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   - MySQL: ``ALTER TABLE `Deltas` MODIFY `DeltaId` varchar(128) NULL; CREATE UNIQUE INDEX `IX_Deltas_DeltaId` ON `Deltas` (`DeltaId`);``
 
 ### Fixed
+- An app closed between saving a change and saving its delta kept a change that never synced. A transaction that was rolled back left a delta that did (#71).
 - A push repeated after a lost reply was stored twice, and other clients then failed on the second copy. Delta stores now keep one copy per `DeltaId` and the repeated push succeeds (#45).
 - With two pushes at once, a client could pull the higher index before the lower one was saved and never receive the lower one. Indexes now become visible in order (#47).
 - An interrupted pull could leave an order without all its lines, and the next pull then failed on what was already there. Each delta is applied completely or not at all, and only once (#46).
