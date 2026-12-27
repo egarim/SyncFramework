@@ -5,6 +5,14 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ---
 
+## [Unreleased]
+
+### Added
+- `OrderScenarioTests`: a mobile order app with an office client and three offline phones, lost connections and repeated pushes (#44). Tests marked `KnownIssue` show open problems and fail once the problem is fixed, so the mark gets removed.
+- GitHub Actions workflow that runs the core and EF Core tests on every pull request, without database servers.
+
+---
+
 ## [BIT.Data.Sync 3.0.0 · EF Core packages 10.0.0] — 2026-10-28
 
 The first release built for .NET 10, and the first published since BIT.Data.Sync 2.34.0 and the EF Core packages
