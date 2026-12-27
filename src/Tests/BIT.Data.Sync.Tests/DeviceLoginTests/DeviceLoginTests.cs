@@ -44,7 +44,7 @@ namespace BIT.Data.Sync.Tests.DeviceLoginTests
         {
             Assert.IsTrue((await Client(phoneToken).PushAsync(new[] { DeltaOf("Phone1") })).Success);
 
-            var fetched = await Client(officeToken).FetchAsync("", "Office");
+            var fetched = await Client(officeToken).FetchAsync("-1", "Office");
             Assert.IsTrue(fetched.Success, fetched.Message);
             Assert.AreEqual("Phone1", fetched.Deltas.Single().Identity);
             Assert.AreEqual(1, (await Client(phoneToken).FetchAsync("", null)).Deltas.Count, "it can restore itself");
@@ -57,7 +57,7 @@ namespace BIT.Data.Sync.Tests.DeviceLoginTests
             await orders.SaveDeltasAsync(new[] { DeltaOf("Office") });
 
             var push = await Client(token).PushAsync(new[] { DeltaOf("Phone1") });
-            var fetch = await Client(token).FetchAsync("", "Phone1");
+            var fetch = await Client(token).FetchAsync("-1", "Phone1");
             var restore = await Client(token).FetchAsync("", null);
 
             foreach (SyncServerResponseBase response in new SyncServerResponseBase[] { push, fetch, restore })
@@ -77,7 +77,7 @@ namespace BIT.Data.Sync.Tests.DeviceLoginTests
         {
             // The second delta hides behind one of its own.
             var push = await Client(phoneToken).PushAsync(new[] { DeltaOf("Phone1"), DeltaOf("Office") });
-            var fetch = await Client(phoneToken).FetchAsync("", "Office");
+            var fetch = await Client(phoneToken).FetchAsync("-1", "Office");
 
             Assert.IsTrue(push.AccessDenied);
             StringAssert.Contains("403", push.Message);
@@ -94,7 +94,7 @@ namespace BIT.Data.Sync.Tests.DeviceLoginTests
             Assert.IsTrue((await Client(phoneToken, "Payroll").PushAsync(new[] { DeltaOf("Phone1") })).AccessDenied);
             foreach (var identity in new[] { "Phone1", null })
             {
-                var fetch = await Client(phoneToken, "Payroll").FetchAsync("", identity);
+                var fetch = await Client(phoneToken, "Payroll").FetchAsync("-1", identity);
                 Assert.IsTrue(fetch.AccessDenied);
                 Assert.IsEmpty(fetch.Deltas);
             }
@@ -110,7 +110,7 @@ namespace BIT.Data.Sync.Tests.DeviceLoginTests
             devices.Remove("Phone1");
 
             Assert.IsTrue((await Client(phoneToken).PushAsync(new[] { DeltaOf("Phone1") })).AccessDenied);
-            Assert.IsTrue((await Client(phoneToken).FetchAsync("", "Phone1")).AccessDenied);
+            Assert.IsTrue((await Client(phoneToken).FetchAsync("-1", "Phone1")).AccessDenied);
         }
 
         [Test]
@@ -135,7 +135,7 @@ namespace BIT.Data.Sync.Tests.DeviceLoginTests
             host = StartServer(_ => { });
 
             Assert.IsTrue((await Client(null).PushAsync(new[] { DeltaOf("Anyone") })).Success);
-            Assert.AreEqual(1, (await Client(null).FetchAsync("", "Office")).Deltas.Count);
+            Assert.AreEqual(1, (await Client(null).FetchAsync("-1", "Office")).Deltas.Count);
         }
 
         [Test]
