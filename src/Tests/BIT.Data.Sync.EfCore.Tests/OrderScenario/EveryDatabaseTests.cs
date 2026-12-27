@@ -166,6 +166,20 @@ namespace BIT.Data.Sync.EfCore.Tests.OrderScenario
             CollectionAssert.AreEqual(sample.Data, actual.Data);
         }
 
+        [TestCase(DateTimeKind.Unspecified)]
+        [TestCase(DateTimeKind.Local)]
+        public async Task ADateWithoutTimeZoneKeepsItsWallClock(DateTimeKind kind)
+        {
+            var before1970 = new DateTime(1969, 7, 20, 20, 17, 40, kind);
+            // PostgreSQL has no local dates in its default column type.
+            if (engine == "Postgres" && kind == DateTimeKind.Local)
+                Assert.Ignore("Not a value that a PostgreSQL column of this model stores.");
+            await ApplyAsync(c => c.Add(new Sample { When = before1970 }));
+
+            using var context = NewContext();
+            Assert.AreEqual(before1970.Ticks, context.Samples.Single().When.Ticks);
+        }
+
         [Test]
         public async Task AChangeAndItsDeltaAreSavedTogether()
         {

@@ -31,6 +31,7 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ### Fixed
 - Saving a row with an enum column failed while delta tracking was on (#50).
+- Dates and binary data in format 1 deltas were applied as text or refused. They are now read back as they were saved, to the millisecond, also from deltas that are already stored (#50).
 - An app closed between saving a change and saving its delta kept a change that never synced. A transaction that was rolled back left a delta that did (#71).
 - A push repeated after a lost reply was stored twice, and other clients then failed on the second copy. Delta stores now keep one copy per `DeltaId` and the repeated push succeeds (#45).
 - With two pushes at once, a client could pull the higher index before the lower one was saved and never receive the lower one. Indexes now become visible in order (#47).
