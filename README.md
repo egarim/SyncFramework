@@ -148,6 +148,38 @@ With the login of your own application, such as JWT, call `AddSyncAccessControl(
 
 Either way a device can only push and fetch as itself, on its own nodes. A refused device gets a response with `AccessDenied`, and its changes stay in its delta store.
 
+### Send row changes instead of SQL
+
+By default a delta carries SQL text for each configured database. Row changes (delta format 2) carry only the data, so any supported database can apply them, a server can check them, and no delta generators are needed:
+
+```csharp
+services.AddSyncFrameworkForSQLite(deltaConnectionString, httpClient, "Orders", "Phone1");
+services.AddRowChangeDeltas(schemaVersion: "1");
+```
+
+1. Update every client to a version that reads format 2. Clients read both formats.
+2. Call `AddRowChangeDeltas` on every client.
+3. When no old deltas are left to pull, refuse SQL: `acceptSqlDeltas: false` on the clients, and `node.Guards.Add(new RowChangesOnlyGuard())` on the server.
+
+Create keys on the device, such as a `Guid`. Auto-increment keys collide between offline devices, and SQL Server refuses a row that brings its own.
+
+### Which tables a device may write
+
+With device login on, and clients that write row changes (`AddRowChangeDeltas`), a node can check what each device changes:
+
+```csharp
+var rules = new TableWriteRules();
+rules.ForGroup("Phones")
+    .Allow("Orders", TableOperations.Insert | TableOperations.Update)
+    .Allow("OrderLines", TableOperations.Insert)
+    .Allow("StockMovements", TableOperations.Insert);
+rules.ForDevice("Office").AllowEverything();
+
+node.Guards.Add(rules);
+```
+
+What no rule allows is refused, the whole delta or nothing. The push still succeeds, so one refused change does not hold back the others; the response lists it in `RefusedDeltas` with the reason.
+
 ### In-process server (tests, simulations)
 
 The server needs no HTTP. `SyncFrameworkInMemoryClient` talks to an `ISyncFrameworkServer` in the same process and behaves like the HTTP client:

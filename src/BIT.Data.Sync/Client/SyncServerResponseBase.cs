@@ -35,7 +35,18 @@ namespace BIT.Data.Sync.Client
 
 
         public List<string> ProcessedDeltasIds { get; set; } = new List<string>();
+
+        /// <summary>
+        /// The deltas that the server did not accept, and why. They are not sent again and no other device gets them, while
+        /// this device still has the change: tell the user, or undo it.
+        /// </summary>
+        public List<RefusedDelta> RefusedDeltas { get; set; } = new List<RefusedDelta>();
     
+    }
+    public class RefusedDelta
+    {
+        public string DeltaId { get; set; }
+        public string Reason { get; set; }
     }
     public class HandShakeOperationResponse : SyncServerResponseBase
     {

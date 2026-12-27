@@ -11,6 +11,8 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 - `OrderScenarioTests`: a mobile order app with an office client and three offline phones, lost connections and repeated pushes (#44). Tests marked `KnownIssue` show open problems and fail once the problem is fixed, so the mark gets removed.
 - GitHub Actions workflow that runs the core and EF Core tests on every pull request, with SQL Server, PostgreSQL and MySQL.
 
+- `TableWriteRules`: which tables each device or group of devices may insert into, update or delete from. Refused deltas are listed in `PushOperationResponse.RefusedDeltas` with the reason (#51).
+- `SyncServerNode.Guards` and `IDeltaGuard`, to check pushed deltas, and `RowChangesOnlyGuard`, to refuse deltas with SQL (#50, #51).
 - Device login for sync servers: `AddSyncDeviceLogin` with one token per device, or `AddSyncAccessControl` with the login of the application. A device can only push and fetch as itself, on its own nodes, and only an administrator can register nodes. Off by default (#49).
 - `AccessDenied` in push and fetch responses, and `SyncFrameworkHttpClient.SetDeviceToken` (#49).
 - The Dashboard reads its devices from the `SyncDevices` configuration and warns when there are none (#49).
@@ -33,6 +35,7 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   - MySQL: ``ALTER TABLE `Deltas` MODIFY `DeltaId` varchar(128) NULL; CREATE UNIQUE INDEX `IX_Deltas_DeltaId` ON `Deltas` (`DeltaId`);``
 
 ### Fixed
+- `EfDeltaStore.GetDeltaAsync` compared the delta id with the index and never found a delta (#51).
 - Saving a row with an enum column failed while delta tracking was on (#50).
 - Dates and binary data in format 1 deltas were applied as text or refused. They are now read back as they were saved, to the millisecond, also from deltas that are already stored (#50).
 - An app closed between saving a change and saving its delta kept a change that never synced. A transaction that was rolled back left a delta that did (#71).

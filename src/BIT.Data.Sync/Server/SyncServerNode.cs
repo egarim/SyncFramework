@@ -8,7 +8,7 @@ using BIT.Data.Sync.EventArgs;
 namespace BIT.Data.Sync.Server
 {
 
-    public class SyncServerNode : IServerSyncEndpoint, ISyncServerNodeWithEvents
+    public class SyncServerNode : IServerSyncEndpoint, ISyncServerNodeWithEvents, IGuardedSyncEndpoint
     {
         IDeltaStore deltaStore;
         IDeltaProcessor deltaProcessor;
@@ -34,6 +34,12 @@ namespace BIT.Data.Sync.Server
         public string NodeId { get; set; }
 
         public IDeltaStore DeltaStore => deltaStore;
+
+        /// <summary>
+        /// What looks into each pushed delta before it is saved, such as <see cref="TableWriteRules"/> and <see cref="RowChangesOnlyGuard"/>.
+        /// Add them before the server starts. None by default.
+        /// </summary>
+        public IList<IDeltaGuard> Guards { get; } = new List<IDeltaGuard>();
 
         public event EventHandler<NodeSavingDeltaEventArgs> NodeSavingDelta;
         public event EventHandler<NodeSavedDeltaEventArgs> NodeSavedDelta;

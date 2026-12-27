@@ -103,17 +103,11 @@ namespace BIT.Data.Sync.AspNetCore.Controllers
                         if (access.Status != SyncAccessStatus.Allowed)
                             return CreatePushResponse(Refused(pushOperationResponse, access));
                     }
-                    await _SyncServer.SaveDeltasAsync(NodeId, Deltas, new CancellationToken());
-                    var Message = $"Push to node:{NodeId}{Environment.NewLine}Deltas Received:{Deltas.Count}{Environment.NewLine}Identity:{Deltas.FirstOrDefault()?.Identity}";
-                    _logger.LogInformation(Message);
-                    Debug.WriteLine(Message);
-                    pushOperationResponse.Success = true;
-                    pushOperationResponse.Message = Message;
-                    pushOperationResponse.ServerNodeId = NodeId;
-                    foreach (Delta delta in Deltas)
-                    {
-                        pushOperationResponse.ProcessedDeltasIds.Add(delta.DeltaId);
-                    }
+                    pushOperationResponse = await _SyncServer.PushAsync(NodeId, Deltas, access.Device, new CancellationToken());
+                    _logger.LogInformation(pushOperationResponse.Message);
+                    foreach (var refused in pushOperationResponse.RefusedDeltas)
+                        _logger.LogWarning("Delta {DeltaId} refused: {Reason}", refused.DeltaId, refused.Reason);
+                    Debug.WriteLine(pushOperationResponse.Message);
                 }
             }
             catch (NodeNotFoundException argEx)

@@ -130,6 +130,28 @@ namespace BIT.Data.Sync.Tests.DeviceLoginTests
         }
 
         [Test]
+        public async Task RulesUseTheGroupsOfTheLoginAndARefusalReachesTheDevice()
+        {
+            var rules = new TableWriteRules();
+            rules.ForGroup("Phones").Allow("Orders", TableOperations.Insert);
+            ((SyncServerNode)host.Services.GetRequiredService<ISyncFrameworkServer>().Nodes[0]).Guards.Add(rules);
+            devices.Remove("Phone1");
+            devices.Add(new SyncDevice { Identity = "Phone1", Nodes = { "Orders" }, Groups = { "Phones" } }, SyncDeviceToken.Hash(phoneToken));
+            Delta Insert(string table) => new Delta("Phone1", SerializationHelper.CompressCore(new DeltaPayload
+            {
+                Changes = { new RowChange { Table = table, Operation = RowChangeOperation.Insert, Keys = { new RowColumn("Id", 1) } } }
+            }.Serialize()));
+            var order = Insert("Orders");
+            var price = Insert("Prices");
+
+            var response = await Client(phoneToken).PushAsync(new[] { price, order });
+
+            Assert.IsTrue(response.Success, response.Message);
+            Assert.AreEqual((price.DeltaId, "This device may not insert rows of 'Prices'."), (response.RefusedDeltas.Single().DeltaId, response.RefusedDeltas.Single().Reason));
+            Assert.AreEqual(order.DeltaId, orders.Deltas.Single().DeltaId);
+        }
+
+        [Test]
         public async Task TheLoginOfTheApplicationStaysTheDefault()
         {
             host.Dispose();
