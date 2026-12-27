@@ -58,7 +58,12 @@ namespace BIT.Data.Sync.EfCore.Tests.OrderScenario
             host = new HostBuilder().ConfigureWebHost(web => web.UseTestServer().UseEnvironment(environment)
                 .ConfigureServices(s =>
                 {
-                    s.AddControllers().AddApplicationPart(typeof(SyncController).Assembly);
+                    s.AddControllers().ConfigureApplicationPartManager(parts =>
+                    {
+                        // Both test projects have a controller for the same address.
+                        parts.ApplicationParts.Clear();
+                        parts.ApplicationParts.Add(new Microsoft.AspNetCore.Mvc.ApplicationParts.AssemblyPart(typeof(SyncController).Assembly));
+                    });
                     s.AddSyncServerWithNodes(world.ServerNode);
                     services?.Invoke(s);
                 })
