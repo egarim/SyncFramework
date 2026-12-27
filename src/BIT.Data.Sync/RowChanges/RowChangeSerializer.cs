@@ -25,10 +25,13 @@ namespace BIT.Data.Sync
         /// <summary>The value of the "format" member of every serialized row change.</summary>
         public const string FormatId = "bit.rowchange/1";
 
+        /// <summary>The value of the "format" member of a row change that carries its original values, in a member "originals".</summary>
+        public const string FormatIdWithOriginals = "bit.rowchange/2";
+
         private const string DateTimeFormat = "yyyy-MM-dd'T'HH:mm:ss.fffffff";
         private const string RowContext = "(row change)";
 
-        private static readonly HashSet<string> rowMembers = new HashSet<string>(StringComparer.Ordinal) { "format", "table", "operation", "keys", "columns" };
+        private static readonly HashSet<string> rowMembers = new HashSet<string>(StringComparer.Ordinal) { "format", "table", "operation", "keys", "columns", "originals" };
         private static readonly HashSet<string> columnMembers = new HashSet<string>(StringComparer.Ordinal) { "name", "type", "value", "kind" };
 
         private static readonly JsonDocumentOptions documentOptions = new JsonDocumentOptions
@@ -38,7 +41,7 @@ namespace BIT.Data.Sync
             MaxDepth = 16
         };
 
-        private struct EncodedColumn
+        internal struct EncodedColumn
         {
             public string Name;
             public string Tag;
@@ -46,12 +49,13 @@ namespace BIT.Data.Sync
             public string Kind;
         }
 
-        private sealed class EncodedRow
+        internal sealed class EncodedRow
         {
             public string Table;
             public string Operation;
             public List<EncodedColumn> Keys;
             public List<EncodedColumn> Columns;
+            public List<EncodedColumn> Originals;
         }
 
         /// <summary>
@@ -111,7 +115,7 @@ namespace BIT.Data.Sync
 
         #region Writing
 
-        private static byte[] Write(Action<Utf8JsonWriter> write)
+        internal static byte[] Write(Action<Utf8JsonWriter> write)
         {
             using (var stream = new MemoryStream())
             {
@@ -123,7 +127,7 @@ namespace BIT.Data.Sync
             }
         }
 
-        private static EncodedRow Encode(RowChange rowChange)
+        internal static EncodedRow Encode(RowChange rowChange)
         {
             if (rowChange == null)
                 throw new RowChangeSerializationException("Cannot serialize a null row change.");
@@ -136,7 +140,8 @@ namespace BIT.Data.Sync
                 Table = rowChange.Table,
                 Operation = rowChange.Operation.ToString(),
                 Keys = EncodeColumns(rowChange.Table, "key", rowChange.Keys),
-                Columns = EncodeColumns(rowChange.Table, "column", rowChange.Columns)
+                Columns = EncodeColumns(rowChange.Table, "column", rowChange.Columns),
+                Originals = EncodeColumns(rowChange.Table, "original value", rowChange.Originals)
             };
         }
 
@@ -193,14 +198,16 @@ namespace BIT.Data.Sync
             return encoded;
         }
 
-        private static void WriteRow(Utf8JsonWriter writer, EncodedRow row)
+        internal static void WriteRow(Utf8JsonWriter writer, EncodedRow row)
         {
             writer.WriteStartObject();
-            writer.WriteString("format", FormatId);
+            writer.WriteString("format", row.Originals.Count > 0 ? FormatIdWithOriginals : FormatId);
             writer.WriteString("table", row.Table);
             writer.WriteString("operation", row.Operation);
             WriteColumns(writer, "keys", row.Keys);
             WriteColumns(writer, "columns", row.Columns);
+            if (row.Originals.Count > 0)
+                WriteColumns(writer, "originals", row.Originals);
             writer.WriteEndObject();
         }
 
@@ -225,7 +232,7 @@ namespace BIT.Data.Sync
 
         #region Reading
 
-        private static JsonDocument Parse(byte[] data)
+        internal static JsonDocument Parse(byte[] data)
         {
             if (data == null)
                 throw new RowChangeSerializationException("Cannot deserialize a row change from null data.");
@@ -239,7 +246,7 @@ namespace BIT.Data.Sync
             }
         }
 
-        private static RowChange ReadRow(JsonElement element)
+        internal static RowChange ReadRow(JsonElement element)
         {
             if (element.ValueKind != JsonValueKind.Object)
                 throw new RowChangeSerializationException($"A row change payload must be a JSON object, not {element.ValueKind}.");
@@ -247,8 +254,11 @@ namespace BIT.Data.Sync
             var members = ReadMembers(element, rowMembers, RowContext);
 
             var format = RequireString(members, "format", RowContext);
-            if (!string.Equals(format, FormatId, StringComparison.Ordinal))
-                throw new RowChangeSerializationException($"Row change payload has format '{format}'; only '{FormatId}' is supported.", rejectedType: format);
+            bool withOriginals = string.Equals(format, FormatIdWithOriginals, StringComparison.Ordinal);
+            if (!withOriginals && !string.Equals(format, FormatId, StringComparison.Ordinal))
+                throw new RowChangeSerializationException($"Row change payload has format '{format}'; only '{FormatId}' and '{FormatIdWithOriginals}' are supported.", rejectedType: format);
+            if (!withOriginals && members.ContainsKey("originals"))
+                throw new RowChangeSerializationException($"Row change payload has the member 'originals', which is not part of format '{FormatId}'.", rejectedType: "originals");
 
             var table = RequireString(members, "table", RowContext);
             if (table.Length == 0)
@@ -263,11 +273,12 @@ namespace BIT.Data.Sync
                 Table = table,
                 Operation = operation,
                 Keys = ReadColumns(members, "keys", table),
-                Columns = ReadColumns(members, "columns", table)
+                Columns = ReadColumns(members, "columns", table),
+                Originals = withOriginals ? ReadColumns(members, "originals", table) : new List<RowColumn>()
             };
         }
 
-        private static Dictionary<string, JsonElement> ReadMembers(JsonElement element, HashSet<string> allowed, string context)
+        internal static Dictionary<string, JsonElement> ReadMembers(JsonElement element, HashSet<string> allowed, string context)
         {
             var members = new Dictionary<string, JsonElement>(StringComparer.Ordinal);
             foreach (var property in element.EnumerateObject())
@@ -284,7 +295,7 @@ namespace BIT.Data.Sync
             return members;
         }
 
-        private static string RequireString(Dictionary<string, JsonElement> members, string member, string context)
+        internal static string RequireString(Dictionary<string, JsonElement> members, string member, string context)
         {
             if (!members.TryGetValue(member, out var value))
                 throw new RowChangeSerializationException($"{Describe(context)}: required member '{member}' is missing.", context);
@@ -452,7 +463,7 @@ namespace BIT.Data.Sync
         /// Last line of defence: any reader failure that is not already a <see cref="RowChangeSerializationException"/>
         /// is refused as one, naming the column (or position) being read.
         /// </summary>
-        private static T Guarded<T>(Func<T> read, string context)
+        internal static T Guarded<T>(Func<T> read, string context)
         {
             try
             {

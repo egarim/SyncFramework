@@ -199,14 +199,9 @@ namespace BIT.Data.Sync.EfCore
                         if (track)
                             appliedDeltas.Add(connection, transaction, delta);
 
-                        List<ModificationCommandData> modificationsData = this.GetDeltaOperations<List<ModificationCommandData>>(delta);
-                        if (System.Diagnostics.Debugger.IsAttached)
+                        foreach (var command in CreateCommands(connection, delta))
                         {
-                            WriteModificationsDataToDebugConsole(modificationsData);
-                        }
-                        foreach (ModificationCommandData modificationCommandData in modificationsData)
-                        {
-                            using IDbCommand dbCommand = CreateDbCommand(CurrentDbEngine, delta, connection, modificationCommandData);
+                            using IDbCommand dbCommand = command;
                             dbCommand.Transaction = transaction;
                             currentCommand = dbCommand.CommandText;
                             Debug.WriteLine($"Command:{currentCommand}--{delta.Identity}");
@@ -233,6 +228,33 @@ namespace BIT.Data.Sync.EfCore
                 }
                 OnProcessedDelta(new ProcessedDeltaEventArgs(delta, false));
             }
+        }
+
+        private ModelRowChangeCommands rowChangeCommands;
+
+        // The commands of a delta, created one at a time so each can be disposed after it ran.
+        private IEnumerable<IDbCommand> CreateCommands(IDbConnection connection, IDelta delta)
+        {
+            var data = this.Decompress(delta.Operation);
+            if (DeltaPayload.TryRead(data, out var payload))
+            {
+                if (_dBContext == null)
+                    throw new InvalidOperationException("Row changes can only be applied by a processor that was created with a DbContext, because its model says which tables and columns exist.");
+                rowChangeCommands ??= new ModelRowChangeCommands(_dBContext);
+                foreach (var change in payload.Changes)
+                    yield return rowChangeCommands.Create((DbConnection)connection, change);
+                yield break;
+            }
+
+            if ((_dBContext as BIT.EfCore.Sync.SyncFrameworkDbContext)?.DeltaOptions.AcceptSqlDeltas == false)
+                throw new InvalidOperationException("It is in format 1, which carries SQL text, and this database accepts only row changes.");
+            var modificationsData = this.DeSerialize<List<ModificationCommandData>>(data);
+            if (System.Diagnostics.Debugger.IsAttached)
+            {
+                WriteModificationsDataToDebugConsole(modificationsData);
+            }
+            foreach (ModificationCommandData modificationCommandData in modificationsData)
+                yield return CreateDbCommand(CurrentDbEngine, delta, connection, modificationCommandData);
         }
 
         private AppliedDeltasTable GetAppliedDeltasTable(IDbConnection connection, IDbTransaction callerTransaction, bool callerOwnsTransaction)

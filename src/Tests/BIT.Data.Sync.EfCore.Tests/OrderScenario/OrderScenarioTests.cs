@@ -19,12 +19,21 @@ namespace BIT.Data.Sync.EfCore.Tests.OrderScenario
     /// Tests marked with <see cref="KnownIssueAttribute"/> show a problem that is still open.
     /// </summary>
     [NonParallelizable]
+    [TestFixture(DeltaFormat.Sql)]
+    [TestFixture(DeltaFormat.RowChanges)]
     public class OrderScenarioTests
     {
+        private readonly DeltaFormat format;
+
+        public OrderScenarioTests(DeltaFormat format)
+        {
+            this.format = format;
+        }
+
         private OrderAppWorld world;
 
         [SetUp]
-        public void SetUp() => world = new OrderAppWorld();
+        public void SetUp() => world = new OrderAppWorld(format);
 
         [TearDown]
         public void TearDown() => world?.Dispose();
@@ -217,7 +226,7 @@ namespace BIT.Data.Sync.EfCore.Tests.OrderScenario
         {
             world.Dispose();
             PausingSequence sequence = null;
-            world = new OrderAppWorld(factory => sequence = new PausingSequence(factory));
+            world = new OrderAppWorld(format, factory => sequence = new PausingSequence(factory));
             await world.Phones[0].TakeOrderAsync("Coffee");
             await world.Phones[1].TakeOrderAsync("Sugar");
 

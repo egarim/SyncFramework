@@ -54,6 +54,8 @@ namespace BIT.Data.Sync
         /// <exception cref="RowChangeSerializationException">A row change holds a value whose type is not allowed.</exception>
         public static byte[] SerializeCore(object Instance)
         {
+            if (Instance is DeltaPayload payload)
+                return payload.Serialize();
             if (Instance is RowChange rowChange)
                 return RowChangeSerializer.Serialize(rowChange);
             if (Instance is IEnumerable<RowChange> rowChanges)

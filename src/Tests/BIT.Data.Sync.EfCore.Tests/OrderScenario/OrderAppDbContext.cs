@@ -37,6 +37,26 @@ namespace BIT.Data.Sync.EfCore.Tests.OrderScenario
         public int Quantity { get; set; }
     }
 
+    public enum SampleKind { First, Second }
+
+    /// <summary>One column of each kind, to compare how databases store them.</summary>
+    public class Sample
+    {
+        public Guid Id { get; set; } = Guid.NewGuid();
+        public bool Flag { get; set; }
+        public short Small { get; set; }
+        public int Number { get; set; }
+        public int? OptionalNumber { get; set; }
+        public long Big { get; set; }
+        public decimal Money { get; set; }
+        public double Ratio { get; set; }
+        public Guid? Reference { get; set; }
+        public DateTime When { get; set; }
+        public SampleKind Kind { get; set; }
+        public string Text { get; set; }
+        public byte[] Data { get; set; }
+    }
+
     /// <summary>
     /// The database of the order app, the same on the office client and on every phone. Ids are created on the device.
     /// </summary>
@@ -50,6 +70,7 @@ namespace BIT.Data.Sync.EfCore.Tests.OrderScenario
         public DbSet<Order> Orders { get; set; }
         public DbSet<OrderLine> OrderLines { get; set; }
         public DbSet<StockMovement> StockMovements { get; set; }
+        public DbSet<Sample> Samples { get; set; }
 
         protected override void OnModelCreating(ModelBuilder modelBuilder)
         {
@@ -57,6 +78,8 @@ namespace BIT.Data.Sync.EfCore.Tests.OrderScenario
             modelBuilder.Entity<Order>().Property(o => o.Id).ValueGeneratedNever();
             modelBuilder.Entity<OrderLine>().Property(l => l.Id).ValueGeneratedNever();
             modelBuilder.Entity<StockMovement>().Property(s => s.Id).ValueGeneratedNever();
+            modelBuilder.Entity<Sample>().Property(s => s.Id).ValueGeneratedNever();
+            modelBuilder.Entity<Sample>().Property(s => s.Money).HasPrecision(18, 2);
         }
     }
 }

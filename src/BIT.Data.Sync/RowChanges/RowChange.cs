@@ -34,6 +34,11 @@ namespace BIT.Data.Sync
         public List<RowColumn> Columns { get; set; } = new List<RowColumn>();
 
         /// <summary>
+        /// Gets or sets the values that the changed columns of an update had before. Empty when they were not recorded.
+        /// </summary>
+        public List<RowColumn> Originals { get; set; } = new List<RowColumn>();
+
+        /// <summary>
         /// Compares table, operation, keys and columns in order, field by field.
         /// </summary>
         public bool Equals(RowChange other)
@@ -45,7 +50,8 @@ namespace BIT.Data.Sync
             return string.Equals(Table, other.Table, StringComparison.Ordinal)
                 && Operation == other.Operation
                 && ListEquals(Keys, other.Keys)
-                && ListEquals(Columns, other.Columns);
+                && ListEquals(Columns, other.Columns)
+                && ListEquals(Originals, other.Originals);
         }
 
         /// <inheritdoc/>

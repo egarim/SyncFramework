@@ -76,6 +76,13 @@ namespace BIT.EfCore.Sync
             optionsBuilder.UseInternalServiceProvider(serviceProvider);
         }
 
+        private SyncDeltaOptions deltaOptions;
+
+        /// <summary>
+        /// The format of the deltas this database writes and the ones it applies; see AddRowChangeDeltas.
+        /// </summary>
+        public SyncDeltaOptions DeltaOptions => deltaOptions ??= serviceProvider?.GetService<SyncDeltaOptions>() ?? new SyncDeltaOptions();
+
         /// <summary>
         /// True (the default) to save each change and its delta in one transaction, through the table BitSyncOutbox of the data
         /// database, created when it is missing. Turn it off when the database user may not create tables; a crash between the

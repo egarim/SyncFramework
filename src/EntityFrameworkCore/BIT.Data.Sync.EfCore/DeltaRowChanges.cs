@@ -17,6 +17,8 @@ namespace BIT.Data.Sync.EfCore
         public static List<RowChange> GetRowChanges(IDelta delta)
         {
             var data = SerializationHelper.DecompressCore(delta.Operation);
+            if (DeltaPayload.TryRead(data, out var payload))
+                return payload.Changes;
             var modifications = SerializationHelper.DeserializeCore<List<ModificationCommandDataWithRowChange>>(data);
             return modifications.Select(m => m.GetRowChange()).Where(r => r != null).ToList();
         }

@@ -24,7 +24,7 @@ namespace BIT.Data.Sync.EfCore.Tests.OrderScenario
         private readonly bool ensureDeletedBefore;
         private readonly string folder;
 
-        public OrderAppWorld(Func<Func<DeltaDbContext>, ISequenceService> serverSequence = null)
+        public OrderAppWorld(DeltaFormat format, Func<Func<DeltaDbContext>, ISequenceService> serverSequence = null)
         {
             // Other tests turn this static switch on; here it would erase a device's deltas whenever its store is created.
             ensureDeletedBefore = EfDeltaStore.EnsureDeleted;
@@ -39,7 +39,7 @@ namespace BIT.Data.Sync.EfCore.Tests.OrderScenario
             ServerStore = new EfDeltaStore(NewServerContext, serverSequence(NewServerContext));
             var server = new SyncFrameworkServer(new SyncServerNode(ServerStore, null, NodeId));
 
-            Device NewDevice(string name) => new Device(name, ConnectionString(name + "-data"), ConnectionString(name + "-deltas"),
+            Device NewDevice(string name) => new Device(name, format, ConnectionString(name + "-data"), ConnectionString(name + "-deltas"),
                 new UnreliableConnection(new SyncFrameworkInMemoryClient(server, NodeId)));
             Office = NewDevice("Office");
             Phones = new[] { NewDevice("Phone1"), NewDevice("Phone2"), NewDevice("Phone3") };
@@ -85,7 +85,7 @@ namespace BIT.Data.Sync.EfCore.Tests.OrderScenario
         private readonly IServiceProvider services;
         private int lastOrder;
 
-        public Device(string name, string dataConnectionString, string deltasConnectionString, UnreliableConnection connection)
+        public Device(string name, DeltaFormat format, string dataConnectionString, string deltasConnectionString, UnreliableConnection connection)
         {
             Name = name;
             Connection = connection;
@@ -97,6 +97,8 @@ namespace BIT.Data.Sync.EfCore.Tests.OrderScenario
             collection.AddEntityFrameworkSqlite();
             collection.AddSingleton(typeof(ISequencePrefixStrategy), new YearSequencePrefixStrategy());
             collection.AddSingleton(typeof(ISequenceService), typeof(EfSequenceService));
+            if (format == DeltaFormat.RowChanges)
+                collection.AddRowChangeDeltas("1", acceptSqlDeltas: false);
             services = collection.BuildServiceProvider();
 
             using var context = NewContext();
