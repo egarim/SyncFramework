@@ -8,9 +8,6 @@ namespace BIT.Data.Sync.Server
 {
     public sealed partial class SyncCoordinator
     {
-        /// <summary>True when the node has snapshots, so a device that was away for too long starts from one.</summary>
-        public bool OffersSnapshots { get; set; }
-
         // Hashed, because some databases do not tell upper from lower case.
         private static string DeviceKey(string identity) => SyncJson.Hash(identity);
 
@@ -30,11 +27,11 @@ namespace BIT.Data.Sync.Server
         }
 
         // Every contact: the clock, the version, and a device that comes back.
-        private void NoteContact(SyncDeviceStatus status, SyncClientInfo info, PushWork work, bool push)
+        private void NoteContact(SyncDeviceStatus status, SyncClientInfo info, PushWork work, bool push, bool offersSnapshots = false)
         {
             var now = Now;
             var policy = Policy;
-            if (status.State == DeviceState.Expired && OffersSnapshots)
+            if (status.State == DeviceState.Expired && offersSnapshots)
                 status.NeedsSnapshot = true;
             if (status.State == DeviceState.Late || status.State == DeviceState.Expired)
                 work.Note("device", status.Identity, $"Is back after {(now - status.LastContactUtc).TotalDays:0} days.");
@@ -81,10 +78,6 @@ namespace BIT.Data.Sync.Server
         /// <summary>Treats the device as active until a date, for example for a planned trip.</summary>
         public Task ExtendDeviceAsync(string identity, DateTime untilUtc, string by, CancellationToken cancellationToken = default)
             => ChangeDeviceAsync(identity, $"Counts as active until {untilUtc:yyyy-MM-dd}, by {by}.", d => { d.ExtendedUntilUtc = untilUtc; d.NeedsSnapshot = false; }, cancellationToken);
-
-        /// <summary>The device has the data of a snapshot up to an index.</summary>
-        public Task SnapshotReceivedAsync(string identity, string index, CancellationToken cancellationToken = default)
-            => ChangeDeviceAsync(identity, "Started from a snapshot.", d => { d.NeedsSnapshot = false; d.ReceivedIndex = index; d.LastFetchUtc = Now; }, cancellationToken);
 
         private async Task ChangeDeviceAsync(string identity, string text, Action<SyncDeviceStatus> change, CancellationToken cancellationToken)
         {

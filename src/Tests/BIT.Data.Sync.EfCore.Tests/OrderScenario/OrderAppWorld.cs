@@ -63,6 +63,8 @@ namespace BIT.Data.Sync.EfCore.Tests.OrderScenario
 
         public SyncCoordinator Coordinator => ServerNode.Coordinator;
 
+        public string PathOf(string name) => Path.Combine(folder, name);
+
         /// <summary>Makes a device that was never connected.</summary>
         public Func<string, Device> NewDevice { get; }
         public EfDeltaStore ServerStore { get; }

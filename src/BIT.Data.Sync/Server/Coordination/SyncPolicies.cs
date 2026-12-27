@@ -86,6 +86,9 @@ namespace BIT.Data.Sync.Server
         /// <summary>Days without contact until a device must start again from a snapshot. 30 by default.</summary>
         public double? ExpiredAfterDays { get; set; }
 
+        /// <summary>Days until a delta that no device needs any more can be removed. Never by default.</summary>
+        public double? PurgeAfterDays { get; set; }
+
         /// <summary>What to do with changes by a device that was away for too long. Accept by default: new rows and fields nobody else changed are taken, the rest waits for a person.</summary>
         public ChangeAction? LateChanges { get; set; }
 
@@ -217,6 +220,9 @@ namespace BIT.Data.Sync.Server
 
         public TimeSpan LateAfter => TimeSpan.FromDays(special.LateAfterDays ?? shared.LateAfterDays ?? 7);
         public TimeSpan ExpiredAfter => TimeSpan.FromDays(special.ExpiredAfterDays ?? shared.ExpiredAfterDays ?? 30);
+
+        /// <summary>Null to keep every delta.</summary>
+        public TimeSpan? PurgeAfter => (special.PurgeAfterDays ?? shared.PurgeAfterDays) is double days ? TimeSpan.FromDays(days) : (TimeSpan?)null;
         public string OldestSchemaVersion => special.OldestSchemaVersion ?? shared.OldestSchemaVersion;
         public TimeSpan MaxClockDifference => TimeSpan.FromMinutes(special.MaxClockDifferenceMinutes ?? shared.MaxClockDifferenceMinutes ?? 5);
         public SignatureMode Signatures => special.Signatures ?? shared.Signatures ?? SignatureMode.Off;
@@ -240,6 +246,7 @@ namespace BIT.Data.Sync.Server
                 });
             Add("Late after (days)", special.LateAfterDays, shared.LateAfterDays, 7);
             Add("Expired after (days)", special.ExpiredAfterDays, shared.ExpiredAfterDays, 30);
+            Add("Remove deltas after (days)", special.PurgeAfterDays, shared.PurgeAfterDays, "never");
             Add("Late changes", special.LateChanges, shared.LateChanges, ChangeAction.Accept);
             Add("Conflicts", special.Conflicts, shared.Conflicts, ConflictRule.Ask);
             Add("Changes to closed rows", special.ClosedChanges, shared.ClosedChanges, ChangeAction.Hold);

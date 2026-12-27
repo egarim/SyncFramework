@@ -48,6 +48,9 @@ namespace BIT.Data.Sync.Server
         /// <summary>True when the device must start again from a snapshot.</summary>
         public bool NeedsSnapshot { get; set; }
 
+        /// <summary>The index of the last snapshot that the device asked for.</summary>
+        public string SnapshotIndex { get; set; }
+
         public DateTime LastContactUtc => new[] { FirstSeenUtc, LastPushUtc ?? DateTime.MinValue, LastFetchUtc ?? DateTime.MinValue }.Max();
 
         internal DeviceState StateAt(DateTime utc, EffectivePolicy policy)
@@ -71,7 +74,7 @@ namespace BIT.Data.Sync.Server
         public DateTime? SentUtc { get; set; }
     }
 
-    internal static class SchemaVersions
+    public static class SchemaVersions
     {
         /// <summary>Compares "9" with "10" and "2.1" with "2.10" by their numbers, and other text letter by letter. No version is the oldest.</summary>
         public static bool IsOlder(string version, string than)

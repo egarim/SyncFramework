@@ -16,7 +16,7 @@ using System.Web;
 namespace BIT.Data.Sync.Client
 {
 
-    public class SyncFrameworkHttpClient : ISyncFrameworkClient
+    public class SyncFrameworkHttpClient : ISyncFrameworkClient, ISyncSnapshotClient
     {
         private const string PushRequestUri = "Push";
         private const string FetchRequestUri = "Fetch?";
@@ -221,6 +221,43 @@ namespace BIT.Data.Sync.Client
                     request.Headers.Add(SchemaVersionHeader, SchemaVersion);
                 return await _httpClient.SendAsync(request, completion, cancellationToken).ConfigureAwait(false);
             }
+        }
+
+        /// <inheritdoc/>
+        public virtual async Task<SnapshotOperationResponse> GetSnapshotAsync(string identity, CancellationToken cancellationToken)
+        {
+            using var response = await SendAsync(new HttpRequestMessage(HttpMethod.Get, $"Snapshot?identity={Uri.EscapeDataString(identity ?? "")}"), cancellationToken).ConfigureAwait(false);
+            // A server of an older version has no snapshots.
+            if (response.StatusCode == HttpStatusCode.NotFound)
+                return new SnapshotOperationResponse { Success = true, ServerNodeId = ServerNodeId, ClientNodeId = identity };
+            string body = await response.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false);
+            if (!response.IsSuccessStatusCode)
+                return new SnapshotOperationResponse { AccessDenied = IsAccessDenied(response), Message = $"The server answered {(int)response.StatusCode} {response.ReasonPhrase} to the request for a snapshot. {ReadReason(body)}".Trim() };
+            return JsonSerializer.Deserialize<SnapshotOperationResponse>(body);
+        }
+
+        /// <inheritdoc/>
+        public virtual async Task DownloadSnapshotAsync(string identity, string snapshotId, long from, Stream destination, CancellationToken cancellationToken)
+        {
+            var request = new HttpRequestMessage(HttpMethod.Get, $"SnapshotFile?identity={Uri.EscapeDataString(identity ?? "")}&id={Uri.EscapeDataString(snapshotId)}");
+            if (from > 0)
+                request.Headers.Range = new RangeHeaderValue(from, null);
+            using var response = await SendAsync(request, cancellationToken, HttpCompletionOption.ResponseHeadersRead).ConfigureAwait(false);
+            response.EnsureSuccessStatusCode();
+            using var content = await response.Content.ReadAsStreamAsync(cancellationToken).ConfigureAwait(false);
+            // A proxy can ignore the range and send everything.
+            if (from > 0 && response.StatusCode != HttpStatusCode.PartialContent)
+            {
+                var skipped = new byte[81920];
+                for (long left = from; left > 0;)
+                {
+                    int read = await content.ReadAsync(skipped, 0, (int)Math.Min(left, skipped.Length), cancellationToken).ConfigureAwait(false);
+                    if (read == 0)
+                        throw new IOException("The snapshot is shorter than expected.");
+                    left -= read;
+                }
+            }
+            await content.CopyToAsync(destination, 81920, cancellationToken).ConfigureAwait(false);
         }
 
         void DebugRequests(string Uri)

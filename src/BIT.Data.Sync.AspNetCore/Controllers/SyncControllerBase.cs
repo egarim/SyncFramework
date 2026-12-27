@@ -221,6 +221,38 @@ namespace BIT.Data.Sync.AspNetCore.Controllers
 
         }
 
+        /// <summary>
+        /// Describes the newest snapshot of the node.
+        /// </summary>
+        [HttpGet("Snapshot")]
+        public virtual async Task<IActionResult> Snapshot(string identity)
+        {
+            string nodeId = GetHeader("NodeId");
+            var access = await AuthorizeAsync(SyncOperation.Fetch, nodeId, identity);
+            if (access.Status != SyncAccessStatus.Allowed)
+                return StatusCode(Response.StatusCode, Refused(new SnapshotOperationResponse(), access));
+            var response = await _SyncServer.GetSnapshotAsync(nodeId, identity, HttpContext.RequestAborted);
+            // Written here, because the names must not depend on the JSON settings of the application.
+            return new ContentResult { StatusCode = response.AccessDenied ? 403 : 200, ContentType = "application/json", Content = JsonSerializer.Serialize(response) };
+        }
+
+        /// <summary>
+        /// Sends the file of a snapshot, also a part of it.
+        /// </summary>
+        [HttpGet("SnapshotFile")]
+        public virtual async Task<IActionResult> SnapshotFile(string identity, string id)
+        {
+            string nodeId = GetHeader("NodeId");
+            var access = await AuthorizeAsync(SyncOperation.Fetch, nodeId, identity);
+            if (access.Status != SyncAccessStatus.Allowed)
+                return StatusCode(Response.StatusCode, access.Reason);
+            var offered = await _SyncServer.GetSnapshotAsync(nodeId, identity, HttpContext.RequestAborted);
+            if (offered.AccessDenied)
+                return StatusCode(403, offered.Message);
+            var file = await _SyncServer.OpenSnapshotAsync(nodeId, id, HttpContext.RequestAborted);
+            return file == null ? NotFound() : File(file, "application/octet-stream", enableRangeProcessing: true);
+        }
+
         [HttpGet("HandShake")]
         public virtual async Task<string> HandShake()
         {

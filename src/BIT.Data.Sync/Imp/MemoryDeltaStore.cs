@@ -10,7 +10,7 @@ namespace BIT.Data.Sync.Imp
 {
 
 #pragma warning disable CS1998 // Async method lacks 'await' operators and will run synchronously
-    public class MemoryDeltaStore : DeltaStoreBase
+    public class MemoryDeltaStore : DeltaStoreBase, IRetainedDeltaStore
     {
         readonly IList<IDelta> _Deltas;
         public IList<IDelta> Deltas => _Deltas;
@@ -25,6 +25,14 @@ namespace BIT.Data.Sync.Imp
             this._syncStatus = new Dictionary<string, SyncStatus>();
 
         }
+        /// <inheritdoc/>
+        public Task PurgeUpToAsync(string index, CancellationToken cancellationToken)
+        {
+            foreach (var delta in Deltas.Where(d => string.CompareOrdinal(d.Index, index) <= 0).ToList())
+                Deltas.Remove(delta);
+            return Task.CompletedTask;
+        }
+
         public MemoryDeltaStore() : this(new List<IDelta>())
         {
           

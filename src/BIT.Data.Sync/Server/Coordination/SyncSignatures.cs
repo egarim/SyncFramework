@@ -97,7 +97,7 @@ namespace BIT.Data.Sync.Server
     }
 
     /// <summary>Signs the deltas of a device while they are pushed.</summary>
-    public sealed class SigningSyncClient : ISyncFrameworkClient
+    public sealed class SigningSyncClient : ISyncFrameworkClient, ISyncSnapshotClient
     {
         private readonly ISyncFrameworkClient inner;
         private readonly SyncSigner signer;
@@ -118,5 +118,11 @@ namespace BIT.Data.Sync.Server
             => inner.FetchAsync(startIndex, identity, cancellationToken);
 
         public Task<FetchOperationResponse> HandShake(CancellationToken cancellationToken) => inner.HandShake(cancellationToken);
+
+        public Task<SnapshotOperationResponse> GetSnapshotAsync(string identity, CancellationToken cancellationToken)
+            => (inner as ISyncSnapshotClient)?.GetSnapshotAsync(identity, cancellationToken) ?? Task.FromResult(new SnapshotOperationResponse { Success = true });
+
+        public Task DownloadSnapshotAsync(string identity, string snapshotId, long from, System.IO.Stream destination, CancellationToken cancellationToken)
+            => ((ISyncSnapshotClient)inner).DownloadSnapshotAsync(identity, snapshotId, from, destination, cancellationToken);
     }
 }

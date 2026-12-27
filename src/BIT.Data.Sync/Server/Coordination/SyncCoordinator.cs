@@ -147,8 +147,9 @@ namespace BIT.Data.Sync.Server
                     }
                     await PushOneAsync(delta, read, device ?? new SyncDevice { Identity = delta.Identity }, guard, work, response, cancellationToken).ConfigureAwait(false);
                 }
+                bool offersSnapshots = work.Devices.Any(d => d.State == DeviceState.Expired) && await GetLatestSnapshotAsync(cancellationToken).ConfigureAwait(false) != null;
                 foreach (var status in work.Devices)
-                    NoteContact(status, info, work, push: true);
+                    NoteContact(status, info, work, push: true, offersSnapshots);
                 foreach (var identity in work.Devices.Select(d => d.Identity))
                     work.Documents.Add(DeviceDocument(work.Device(identity), device));
                 await CommitAsync(work.Deltas, work.Documents, work.Repairs, cancellationToken).ConfigureAwait(false);
@@ -387,7 +388,12 @@ namespace BIT.Data.Sync.Server
                 }
                 if (!string.IsNullOrEmpty(node.PurgedIndex) && IsAfter(node.PurgedIndex, startIndex))
                     status.NeedsSnapshot = true;
-                else if (OffersSnapshots && status.State == DeviceState.Expired)
+                else if (status.NeedsSnapshot && status.SnapshotIndex != null && !IsAfter(status.SnapshotIndex, startIndex))
+                {
+                    status.NeedsSnapshot = false;
+                    work.Note("snapshot", identity, "Started again from a snapshot.");
+                }
+                else if (status.State == DeviceState.Expired && await GetLatestSnapshotAsync(cancellationToken).ConfigureAwait(false) != null)
                     status.NeedsSnapshot = true;
                 if (status.NeedsSnapshot)
                 {
@@ -402,7 +408,9 @@ namespace BIT.Data.Sync.Server
                 string last = deltas.Select(d => d.Index).Append(node.Index).Max(StringComparer.Ordinal);
                 // A device that changed something while it did not have these deltas cannot replay them: an order can point for a
                 // moment to a customer that the device deleted. It gets the rows as they are now, which is where a replay ends.
-                bool diverged = repairs.Count > 0 || (deltas.Count > 0 && await store.GetDeltaCountAsync(startIndex, identity, cancellationToken).ConfigureAwait(false) > 0);
+                // One that starts from a snapshot also needs its own changes that are newer than that.
+                bool restarted = status.SnapshotIndex != null && status.SnapshotIndex == startIndex;
+                bool diverged = repairs.Count > 0 || ((restarted || deltas.Count > 0) && await store.GetDeltaCountAsync(startIndex, identity, cancellationToken).ConfigureAwait(false) > 0);
                 if (diverged)
                 {
                     var touched = new Dictionary<string, RowChange>();
@@ -410,7 +418,8 @@ namespace BIT.Data.Sync.Server
                         await TouchAsync(row.Row, false, touched, work.Rows, cancellationToken).ConfigureAwait(false);
                     if (!node.UnknownHistory)
                     {
-                        foreach (var change in deltas.SelectMany(d => TryReadPayload(d, out var payload) ? payload.Changes : new List<RowChange>()))
+                        var own = restarted ? await store.GetDeltasByIdentityAsync(startIndex, identity, cancellationToken).ConfigureAwait(false) : Enumerable.Empty<IDelta>();
+                        foreach (var change in own.Concat(deltas).SelectMany(d => TryReadPayload(d, out var payload) ? payload.Changes : new List<RowChange>()))
                             await TouchAsync(change, change.Operation == RowChangeOperation.Delete, touched, work.Rows, cancellationToken).ConfigureAwait(false);
                         deltas.Clear();
                     }

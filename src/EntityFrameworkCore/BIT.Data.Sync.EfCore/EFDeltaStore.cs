@@ -17,7 +17,7 @@ namespace BIT.EfCore.Sync
     /// A delta store backed by a <see cref="BIT.EfCore.Sync.DeltaDbContext"/>.
     /// Every operation creates and disposes its own context, so one instance (for example a DI singleton) can serve concurrent calls.
     /// </summary>
-    public class EfDeltaStore : DeltaStoreBase
+    public class EfDeltaStore : DeltaStoreBase, IRetainedDeltaStore
     {
 
 
@@ -74,6 +74,19 @@ namespace BIT.EfCore.Sync
             finally
             {
                 gate.Release();
+            }
+        }
+
+        /// <inheritdoc/>
+        public async Task PurgeUpToAsync(string index, CancellationToken cancellationToken)
+        {
+            await using var context = CreateContext();
+            if (context.Database.IsRelational())
+                await context.Deltas.Where(d => d.Index.CompareTo(index) <= 0).ExecuteDeleteAsync(cancellationToken).ConfigureAwait(false);
+            else
+            {
+                context.RemoveRange(context.Deltas.Where(d => d.Index.CompareTo(index) <= 0));
+                await context.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
             }
         }
 
