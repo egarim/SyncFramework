@@ -130,7 +130,6 @@ namespace BIT.Data.Sync.Tests.DeviceLoginTests
         }
 
         [Test]
-<<<<<<< HEAD
         public async Task RulesUseTheGroupsOfTheLoginAndARefusalReachesTheDevice()
         {
             var rules = new TableWriteRules();
@@ -150,7 +149,9 @@ namespace BIT.Data.Sync.Tests.DeviceLoginTests
             Assert.IsTrue(response.Success, response.Message);
             Assert.AreEqual((price.DeltaId, "This device may not insert rows of 'Prices'."), (response.RefusedDeltas.Single().DeltaId, response.RefusedDeltas.Single().Reason));
             Assert.AreEqual(order.DeltaId, orders.Deltas.Single().DeltaId);
-=======
+        }
+
+        [Test]
         public async Task TheLoginOfTheApplicationStaysTheDefault()
         {
             host.Dispose();
@@ -164,7 +165,6 @@ namespace BIT.Data.Sync.Tests.DeviceLoginTests
             Assert.AreEqual("App", scheme.Name);
             Assert.IsTrue((await Client(phoneToken).PushAsync(new[] { DeltaOf("Phone1") })).Success, "the device token works next to it");
             Assert.IsTrue((await Client(null).PushAsync(new[] { DeltaOf("Phone1") })).AccessDenied);
->>>>>>> feat/device-login
         }
 
         [Test]
