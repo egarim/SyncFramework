@@ -230,7 +230,7 @@ namespace BIT.Data.Sync.EfCore.Tests.OrderScenario
             string json = new string('ñ', 20000) + "\"'漢";
             await documents.WriteAsync(new[] { new SyncDocument { Kind = "a", Key = "1", Json = "one" }, new SyncDocument { Kind = "a", Key = "2", Status = "x", Json = json }, new SyncDocument { Kind = "b", Key = "1", Status = "x", Json = "other" } }, default);
             await documents.WriteAsync(new[] { new SyncDocument { Kind = "a", Key = "1", Status = "x", Json = "changed" }, new SyncDocument { Kind = "b", Key = "1" } }, default);
-            Assert.AreEqual(("changed", json, null), (await documents.ReadAsync("a", "1", default), await documents.ReadAsync("a", "2", default), await documents.ReadAsync("b", "1", default)));
+            Assert.AreEqual(("changed", json, (string)null), (await documents.ReadAsync("a", "1", default), await documents.ReadAsync("a", "2", default), await documents.ReadAsync("b", "1", default)));
             var again = new EfSyncDocumentStore(NewDeltaContext);
             Assert.AreEqual(new[] { "1", "2" }, (await again.ListAsync("a", "x", 10, default)).Select(d => d.Key).ToArray(), "the last written first");
             Assert.AreEqual(1, (await again.ListAsync("a", null, 1, default)).Count);

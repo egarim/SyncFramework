@@ -88,7 +88,7 @@ namespace BIT.Data.Sync.EfCore.Tests.OrderScenario
             var phone = world.NewDevice("Fourth");
             await phone.TakeOrderAsync("Tea");
             var result = await InitializeAsync(phone);
-            Assert.AreEqual((true, null), (result.Success, result.Snapshot), result.Message);
+            Assert.AreEqual((true, (SyncSnapshotInfo)null), (result.Success, result.Snapshot), result.Message);
             Assert.IsNull(await Office.PullAsync());
             Assert.AreEqual(Office.Dump(), phone.Dump());
         }
@@ -146,7 +146,7 @@ namespace BIT.Data.Sync.EfCore.Tests.OrderScenario
             await NewBuilder(version: "9").BuildAsync();
             var phone = world.NewDevice("Fourth");
             var result = await InitializeAsync(phone);
-            Assert.AreEqual((true, null), (result.Success, result.Snapshot), "it pulled everything");
+            Assert.AreEqual((true, (SyncSnapshotInfo)null), (result.Success, result.Snapshot), "it pulled everything");
             Assert.AreEqual(Office.Dump(), phone.Dump());
         }
 
