@@ -141,6 +141,39 @@ namespace BIT.Data.Sync.EfCore.Tests.OrderScenario
                 Assert.AreEqual("Other", context.Orders.Single().Number, "the order of the failed delta was not kept");
         }
 
+        [Test]
+        public async Task AChangeAndItsDeltaAreSavedTogether()
+        {
+            using (var context = NewContext())
+            {
+                context.Add(new Customer { Name = "Async", Phone = "1" });
+                await context.SaveChangesAsync();
+                context.Add(new Customer { Name = "Sync", Phone = "2" });
+                context.SaveChanges();
+                Assert.AreEqual(2, await context.DeltaStore.GetDeltaCountAsync("", "Target", default), "both deltas left the outbox");
+
+                using (var transaction = context.Database.BeginTransaction())
+                {
+                    context.Add(new Customer { Name = "Rolled back", Phone = "3" });
+                    await context.SaveChangesAsync();
+                    transaction.Rollback();
+                }
+                context.ChangeTracker.Clear();
+                using (var transaction = context.Database.BeginTransaction())
+                {
+                    context.Add(new Customer { Name = "In a transaction", Phone = "4" });
+                    await context.SaveChangesAsync();
+                    transaction.Commit();
+                }
+                Assert.IsTrue((await context.PushAsync()).Success);
+            }
+
+            Assert.AreEqual(3, (await serverStore.GetDeltasAsync("")).Count());
+            var sql = string.Join("", (await serverStore.GetDeltasAsync("")).Select(d => System.Text.Encoding.UTF8.GetString(serverStore.Decompress(d.Operation))));
+            StringAssert.DoesNotContain("Rolled back", sql);
+            StringAssert.Contains("In a transaction", sql);
+        }
+
         /// <summary>Makes the changes on a SQLite client, one delta each, and pulls them into the database under test.</summary>
         private async Task<List<DeltaProblemEventArgs>> ApplyAsync(params Action<OrderAppDbContext>[] changes)
         {

@@ -65,6 +65,8 @@ namespace Microsoft.Extensions.DependencyInjection
         {
             PushOperationResponse Response = null;
             cancellationToken.ThrowIfCancellationRequested();
+            if (instance is IDeltaOutbox outbox)
+                await outbox.FlushDeltasAsync(cancellationToken).ConfigureAwait(false);
             var LastPushedDelta = await instance.DeltaStore.GetLastPushedDeltaAsync(instance.Identity, cancellationToken).ConfigureAwait(false);
             var Deltas = await instance.DeltaStore.GetDeltasByIdentityAsync( LastPushedDelta, instance.Identity, cancellationToken).ConfigureAwait(false);
             if (Deltas.Any())

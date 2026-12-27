@@ -39,15 +39,98 @@ namespace BIT.Data.Sync.EfCore
         }
         public override int Execute(IEnumerable<ModificationCommandBatch> commandBatches, IRelationalConnection connection)
         {
-
-            if (IsDeltaTrackingEnabled && IsRowChangeCaptureEnabled)
+            if (!IsDeltaTrackingEnabled)
+                return base.Execute(commandBatches, connection);
+            if (IsRowChangeCaptureEnabled)
                 EnsureRowChangesCanBeCaptured();
-            int AffectedRows = base.Execute(commandBatches, connection);
-            // Run on the thread pool so blocking here can't deadlock a caller with a SynchronizationContext (UI threads).
-            if (IsDeltaTrackingEnabled)
-                Task.Run(() => SaveDeltasAsync(commandBatches, AffectedRows)).GetAwaiter().GetResult();
 
-            return AffectedRows;
+            int affectedRows;
+            connection.Open();
+            try
+            {
+                bool callerTransaction = HasCallerTransaction(connection);
+                var outbox = GetOutbox(connection, callerTransaction);
+                if (outbox == null)
+                {
+                    affectedRows = base.Execute(commandBatches, connection);
+                    var deltas = CreateDeltas(commandBatches, affectedRows);
+                    // Run on the thread pool so blocking here can't deadlock a caller with a SynchronizationContext (UI threads).
+                    Task.Run(() => SaveToStoresAsync(deltas)).GetAwaiter().GetResult();
+                    return affectedRows;
+                }
+
+                using (var transaction = NeedsTransaction(callerTransaction) ? connection.BeginTransaction() : null)
+                {
+                    affectedRows = base.Execute(commandBatches, connection);
+                    AddToOutbox(outbox, connection, CreateDeltas(commandBatches, affectedRows));
+                    transaction?.Commit();
+                }
+                if (!callerTransaction)
+                    Task.Run(() => TryFlushAsync(default)).GetAwaiter().GetResult();
+            }
+            finally
+            {
+                connection.Close();
+            }
+            return affectedRows;
+        }
+
+        // An app that is closed, or a delta store that fails, must not leave a change without its delta. So the delta is first
+        // written to a table of the data database, in the transaction of the change, and then moved to its delta store.
+        private DeltaOutboxTable GetOutbox(IRelationalConnection connection, bool callerTransaction)
+        {
+            var context = CurrentContext.Context as BIT.EfCore.Sync.SyncFrameworkDbContext;
+            var outbox = context?.UseDeltaOutbox == true ? DeltaOutboxTable.For(GetEngineAlias()) : null;
+            if (outbox == null || outboxReady)
+                return outbox;
+            // Creating the table here would commit the caller's transaction.
+            if (callerTransaction && outbox.CreateEndsTransaction)
+                return null;
+            outbox.Create(connection.DbConnection, connection.CurrentTransaction?.GetDbTransaction());
+            // A rollback by the caller removes the table again, so look again next time.
+            outboxReady = !callerTransaction;
+            return outbox;
+        }
+
+        private bool outboxReady;
+
+        private string GetEngineAlias()
+        {
+            var context = CurrentContext.Context;
+            return context.GetService<IUpdaterAliasService>().GetAlias(context.GetService<IUpdateSqlGenerator>().GetType().FullName);
+        }
+
+        private static bool HasCallerTransaction(IRelationalConnection connection)
+            => connection.CurrentTransaction != null
+                || (connection as ITransactionEnlistmentManager)?.EnlistedTransaction != null
+                || System.Transactions.Transaction.Current != null;
+
+        private bool NeedsTransaction(bool callerTransaction)
+            => !callerTransaction && CurrentContext.Context.Database.AutoTransactionBehavior != AutoTransactionBehavior.Never;
+
+        private static void AddToOutbox(DeltaOutboxTable outbox, IRelationalConnection connection, List<(DeltaRoute Route, IDelta Delta)> deltas)
+        {
+            foreach (var (route, delta) in deltas)
+                outbox.Add(connection.DbConnection, connection.CurrentTransaction?.GetDbTransaction(), route?.Name, delta);
+        }
+
+        private async Task TryFlushAsync(CancellationToken cancellationToken)
+        {
+            try
+            {
+                await ((IDeltaOutbox)CurrentContext.Context).FlushDeltasAsync(cancellationToken).ConfigureAwait(false);
+            }
+            catch (Exception ex)
+            {
+                // The change and its delta are saved, so SaveChanges succeeded. The next save or push tries again, and a push reports the error.
+                System.Diagnostics.Debug.WriteLine($"The deltas stay in the outbox: {ex}");
+            }
+        }
+
+        private async Task SaveToStoresAsync(List<(DeltaRoute Route, IDelta Delta)> deltas, CancellationToken cancellationToken = default)
+        {
+            foreach (var (route, delta) in deltas)
+                await (route?.DeltaStore ?? DeltaStore).SaveDeltasAsync(new List<IDelta>() { delta }, cancellationToken).ConfigureAwait(false);
         }
 
         /// <summary>
@@ -63,17 +146,49 @@ namespace BIT.Data.Sync.EfCore
         {
             
             cancellationToken.ThrowIfCancellationRequested();
-            if (IsDeltaTrackingEnabled && IsRowChangeCaptureEnabled)
+            if (!IsDeltaTrackingEnabled)
+                return await base.ExecuteAsync(commandBatches, connection, cancellationToken).ConfigureAwait(false);
+            if (IsRowChangeCaptureEnabled)
                 EnsureRowChangesCanBeCaptured();
-            int AffectedRows = await base.ExecuteAsync(commandBatches, connection, cancellationToken).ConfigureAwait(false);
-            if (IsDeltaTrackingEnabled)
-                await SaveDeltasAsync(commandBatches, AffectedRows, cancellationToken).ConfigureAwait(false);
-            return AffectedRows;
+
+            int affectedRows;
+            await connection.OpenAsync(cancellationToken).ConfigureAwait(false);
+            try
+            {
+                bool callerTransaction = HasCallerTransaction(connection);
+                var outbox = GetOutbox(connection, callerTransaction);
+                if (outbox == null)
+                {
+                    affectedRows = await base.ExecuteAsync(commandBatches, connection, cancellationToken).ConfigureAwait(false);
+                    await SaveToStoresAsync(CreateDeltas(commandBatches, affectedRows), cancellationToken).ConfigureAwait(false);
+                    return affectedRows;
+                }
+
+                var transaction = NeedsTransaction(callerTransaction) ? await connection.BeginTransactionAsync(cancellationToken).ConfigureAwait(false) : null;
+                try
+                {
+                    affectedRows = await base.ExecuteAsync(commandBatches, connection, cancellationToken).ConfigureAwait(false);
+                    AddToOutbox(outbox, connection, CreateDeltas(commandBatches, affectedRows));
+                    if (transaction != null)
+                        await transaction.CommitAsync(cancellationToken).ConfigureAwait(false);
+                }
+                finally
+                {
+                    if (transaction != null)
+                        await transaction.DisposeAsync().ConfigureAwait(false);
+                }
+                if (!callerTransaction)
+                    await TryFlushAsync(cancellationToken).ConfigureAwait(false);
+            }
+            finally
+            {
+                await connection.CloseAsync().ConfigureAwait(false);
+            }
+            return affectedRows;
         }
 
-        private async Task<List<ModificationCommandData>> SaveDeltasAsync(IEnumerable<ModificationCommandBatch> commandBatches,int AffectedRows, CancellationToken cancellationToken = default)
+        private List<(DeltaRoute Route, IDelta Delta)> CreateDeltas(IEnumerable<ModificationCommandBatch> commandBatches, int AffectedRows)
         {
-            cancellationToken.ThrowIfCancellationRequested();
             var EFSyncFrameworkService = this.CurrentContext.Context.GetService<IModificationCommandToCommandDataService>();
             var CurrentUpdater = this.CurrentContext.Context.GetService<IUpdateSqlGenerator>();
             var IUpdaterAliasService = this.CurrentContext.Context.GetService<IUpdaterAliasService>();
@@ -129,19 +244,12 @@ namespace BIT.Data.Sync.EfCore
             }
 
             // Without routes this is the original behaviour: one delta per SaveChanges on the default store.
+            var deltas = new List<(DeltaRoute Route, IDelta Delta)>();
             if (modifications.Count > 0 || routes.Count == 0)
-            {
-                var Delta = DeltaStore.CreateDelta(syncIdentityService.Identity, ToPayload(modifications, captureRowChanges));
-                await this.DeltaStore.SaveDeltasAsync(new List<IDelta>() { Delta }, cancellationToken).ConfigureAwait(false);
-            }
+                deltas.Add((null, DeltaStore.CreateDelta(syncIdentityService.Identity, ToPayload(modifications, captureRowChanges))));
             foreach (var routed in routedModifications)
-            {
-                var Delta = routed.Key.DeltaStore.CreateDelta(syncIdentityService.Identity, ToPayload(routed.Value, captureRowChanges));
-                await routed.Key.DeltaStore.SaveDeltasAsync(new List<IDelta>() { Delta }, cancellationToken).ConfigureAwait(false);
-            }
-
-
-            return modifications;
+                deltas.Add((routed.Key, routed.Key.DeltaStore.CreateDelta(syncIdentityService.Identity, ToPayload(routed.Value, captureRowChanges))));
+            return deltas;
         }
 
         /// <summary>

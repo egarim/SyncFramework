@@ -108,7 +108,7 @@ namespace BIT.Data.Sync.EfCore.Tests.OrderScenario
             AssertNoErrors(await world.Office.TryAsync(world.Office.PullAsync));
         }
 
-        [Test, KnownIssue(71)]
+        [Test]
         public async Task AnOrderIsNeverSavedWithoutItsDelta()
         {
             var phone = world.Phones[0];
@@ -122,6 +122,36 @@ namespace BIT.Data.Sync.EfCore.Tests.OrderScenario
             using var onPhone = phone.NewContext();
             using var onOffice = world.Office.NewContext();
             Assert.AreEqual(onPhone.Orders.Count(), onOffice.Orders.Count(), "an order that is on the phone also reaches the office");
+        }
+
+        [Test]
+        public async Task ATransactionThatIsRolledBackLeavesNoDelta()
+        {
+            var phone = world.Phones[0];
+            using (var context = phone.NewContext())
+            {
+                using (var transaction = context.Database.BeginTransaction())
+                {
+                    context.Add(new Customer { Name = "Rolled back", Phone = "1" });
+                    await context.SaveChangesAsync();
+                    transaction.Rollback();
+                }
+                context.ChangeTracker.Clear();
+                using (var transaction = context.Database.BeginTransaction())
+                {
+                    context.Add(new Customer { Name = "Kept", Phone = "2" });
+                    context.SaveChanges();
+                    context.Add(new Customer { Name = "Kept too", Phone = "3" });
+                    context.SaveChanges();
+                    transaction.Commit();
+                }
+            }
+
+            AssertNoErrors(await world.SyncEveryoneAsync());
+
+            AssertEveryoneHasTheSameData();
+            using var office = world.Office.NewContext();
+            CollectionAssert.AreEquivalent(new[] { "Kept", "Kept too" }, office.Customers.Select(c => c.Name));
         }
 
         [Test]

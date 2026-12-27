@@ -2,15 +2,19 @@
 using BIT.Data.Sync.Client;
 using BIT.Data.Sync.EfCore;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Infrastructure;
+using Microsoft.EntityFrameworkCore.Update;
 using Microsoft.Extensions.DependencyInjection;
 using System;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Linq;
 using System.Threading;
+using System.Threading.Tasks;
 
 namespace BIT.EfCore.Sync
 {
-    public abstract class SyncFrameworkDbContext : DbContext, IRoutedClientSyncDatabase, IEnableDeltaTracking, IEnableRowChangeCapture
+    public abstract class SyncFrameworkDbContext : DbContext, IRoutedClientSyncDatabase, IDeltaOutbox, IEnableDeltaTracking, IEnableRowChangeCapture
     {
         private IReadOnlyList<DeltaRoute> routes;
         /// <summary>
@@ -70,6 +74,56 @@ namespace BIT.EfCore.Sync
             var IEFSyncFrameworkService = serviceProvider.GetService<IModificationCommandToCommandDataService>();
             IEFSyncFrameworkService.RegisterDeltaGenerators(serviceProvider);
             optionsBuilder.UseInternalServiceProvider(serviceProvider);
+        }
+
+        /// <summary>
+        /// True (the default) to save each change and its delta in one transaction, through the table BitSyncOutbox of the data
+        /// database, created when it is missing. Turn it off when the database user may not create tables; a crash between the
+        /// two saves can then leave a change that never syncs.
+        /// </summary>
+        public bool UseDeltaOutbox { get; set; } = true;
+
+        // One gate per data database, so deltas reach their store in the order they were made.
+        private static readonly ConcurrentDictionary<string, SemaphoreSlim> flushGates = new ConcurrentDictionary<string, SemaphoreSlim>();
+
+        /// <inheritdoc/>
+        public async Task FlushDeltasAsync(CancellationToken cancellationToken = default)
+        {
+            if (!UseDeltaOutbox || !Database.IsRelational() || Database.CurrentTransaction != null || System.Transactions.Transaction.Current != null)
+                return;
+            var aliasService = this.GetService<IUpdaterAliasService>();
+            var outbox = DeltaOutboxTable.For(aliasService.GetAlias(this.GetService<IUpdateSqlGenerator>().GetType().FullName));
+            if (outbox == null)
+                return;
+
+            var gate = flushGates.GetOrAdd(Database.GetConnectionString() ?? "", _ => new SemaphoreSlim(1, 1));
+            await gate.WaitAsync(cancellationToken).ConfigureAwait(false);
+            try
+            {
+                await Database.OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
+                try
+                {
+                    var connection = Database.GetDbConnection();
+                    outbox.Create(connection, null);
+                    foreach (var (routeName, delta) in outbox.Read(connection, Identity))
+                    {
+                        var store = routeName.Length == 0 ? DeltaStore : Routes.FirstOrDefault(r => r.Name == routeName)?.DeltaStore;
+                        if (store == null)
+                            throw new InvalidOperationException($"A delta waits for the route '{routeName}', which is not registered any more.");
+                        // When the app closes between these two lines the delta is moved again; the stores keep one copy per DeltaId.
+                        await store.SaveDeltasAsync(new IDelta[] { delta }, cancellationToken).ConfigureAwait(false);
+                        outbox.Remove(connection, delta.DeltaId);
+                    }
+                }
+                finally
+                {
+                    await Database.CloseConnectionAsync().ConfigureAwait(false);
+                }
+            }
+            finally
+            {
+                gate.Release();
+            }
         }
 
         /// <summary>
