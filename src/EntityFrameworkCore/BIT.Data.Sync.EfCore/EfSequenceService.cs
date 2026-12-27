@@ -62,6 +62,50 @@ namespace BIT.EfCore.Sync
             }
         }
 
+        private string connectionString;
+
+        /// <summary>
+        /// True when this service can hand out indexes inside a transaction of <paramref name="context"/>: same relational
+        /// database, and not a derived class, whose own way to generate an index must be respected.
+        /// </summary>
+        internal bool CanJoin(DeltaDbContext context)
+        {
+            if (GetType() != typeof(EfSequenceService) || !context.Database.IsRelational())
+                return false;
+            if (connectionString == null)
+            {
+                using var own = contextFactory();
+                if (!own.Database.IsRelational())
+                    return false;
+                connectionString = own.Database.GetConnectionString() ?? "";
+            }
+            return connectionString.Length > 0 && connectionString == context.Database.GetConnectionString();
+        }
+
+        /// <summary>
+        /// Locks the sequence of the default prefix until the current transaction of <paramref name="context"/> ends.
+        /// </summary>
+        internal async Task LockAsync(DeltaDbContext context)
+        {
+            string prefix = sequencePrefixStrategy.GetDefaultPrefix();
+            int locked = await context.EfSequence.Where(s => s.Prefix == prefix)
+                .ExecuteUpdateAsync(s => s.SetProperty(x => x.LastNumber, x => x.LastNumber)).ConfigureAwait(false);
+            if (locked == 0)
+            {
+                context.EfSequence.Add(new EfSequence { Prefix = prefix, LastNumber = 0 });
+                await context.SaveChangesAsync().ConfigureAwait(false);
+            }
+        }
+
+        /// <summary>
+        /// The next index of the default prefix, inside the current transaction of <paramref name="context"/>.
+        /// </summary>
+        internal async Task<string> NextAsync(DeltaDbContext context)
+        {
+            string prefix = sequencePrefixStrategy.GetDefaultPrefix();
+            return $"{prefix}{await IncrementAsync(context, prefix).ConfigureAwait(false):D10}";
+        }
+
         /// <summary>
         /// Increments with one UPDATE and reads the result in the same transaction; the row stays locked until commit,
         /// so other processes using the same database wait instead of reading the same value.
@@ -69,6 +113,13 @@ namespace BIT.EfCore.Sync
         private static async Task<int> IncrementInTransactionAsync(DeltaDbContext context, string prefix)
         {
             await using var transaction = await context.Database.BeginTransactionAsync().ConfigureAwait(false);
+            int number = await IncrementAsync(context, prefix).ConfigureAwait(false);
+            await transaction.CommitAsync().ConfigureAwait(false);
+            return number;
+        }
+
+        private static async Task<int> IncrementAsync(DeltaDbContext context, string prefix)
+        {
             int updated = await context.EfSequence.Where(s => s.Prefix == prefix)
                 .ExecuteUpdateAsync(s => s.SetProperty(x => x.LastNumber, x => x.LastNumber + 1)).ConfigureAwait(false);
             if (updated == 0)
@@ -77,9 +128,7 @@ namespace BIT.EfCore.Sync
                 await context.SaveChangesAsync().ConfigureAwait(false);
             }
             // Max: if an older version left more than one row for the prefix, all were incremented and the max is still unused.
-            int number = await context.EfSequence.Where(s => s.Prefix == prefix).MaxAsync(s => s.LastNumber).ConfigureAwait(false);
-            await transaction.CommitAsync().ConfigureAwait(false);
-            return number;
+            return await context.EfSequence.Where(s => s.Prefix == prefix).MaxAsync(s => s.LastNumber).ConfigureAwait(false);
         }
 
         private static async Task<int> IncrementTrackedAsync(DeltaDbContext context, string prefix)

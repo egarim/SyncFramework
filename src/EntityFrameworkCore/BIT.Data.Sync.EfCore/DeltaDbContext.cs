@@ -37,5 +37,14 @@ namespace BIT.EfCore.Sync
             base.OnConfiguring(optionsBuilder);
       
         }
+
+        protected override void OnModelCreating(ModelBuilder modelBuilder)
+        {
+            base.OnModelCreating(modelBuilder);
+            // A delta is stored once however often it is pushed. EnsureCreated adds the index to new databases only;
+            // the changelog has the SQL for existing ones.
+            modelBuilder.Entity<EfDelta>().Property(d => d.DeltaId).HasMaxLength(128);
+            modelBuilder.Entity<EfDelta>().HasIndex(d => d.DeltaId).IsUnique();
+        }
     }
 }
