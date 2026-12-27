@@ -35,6 +35,7 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   - MySQL: ``ALTER TABLE `Deltas` MODIFY `DeltaId` varchar(128) NULL; CREATE UNIQUE INDEX `IX_Deltas_DeltaId` ON `Deltas` (`DeltaId`);``
 
 ### Fixed
+- `EfDeltaStore.GetDeltaAsync` compared the delta id with the index and never found a delta (#51).
 - Saving a row with an enum column failed while delta tracking was on (#50).
 - Dates and binary data in format 1 deltas were applied as text or refused. They are now read back as they were saved, to the millisecond, also from deltas that are already stored (#50).
 - An app closed between saving a change and saving its delta kept a change that never synced. A transaction that was rolled back left a delta that did (#71).

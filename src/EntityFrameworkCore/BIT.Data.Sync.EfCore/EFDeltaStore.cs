@@ -303,7 +303,7 @@ namespace BIT.EfCore.Sync
         public override async Task<IDelta> GetDeltaAsync(string deltaId, CancellationToken cancellationToken)
         {
             await using var context = CreateContext();
-            return await context.Deltas.AsNoTracking().FirstOrDefaultAsync(d => d.Index == deltaId, cancellationToken).ConfigureAwait(false);
+            return await context.Deltas.AsNoTracking().FirstOrDefaultAsync(d => d.DeltaId == deltaId, cancellationToken).ConfigureAwait(false);
         }
 
         public async override Task PurgeDeltaStoreAsync(CancellationToken cancellationToken)
