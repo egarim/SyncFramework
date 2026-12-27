@@ -20,7 +20,7 @@ jobs:
       - name: The tag must match the version
         run: grep -q "<BitDataSyncNugetVersion>${GITHUB_REF_NAME#v}<" src/Directory.Build.props
       - name: Pack
-        run: dotnet pack src/SynFrameworkEfCore.slnf -c Release -o packages -v quiet && ls -la packages
+        run: src/pack.sh packages
       - name: Release
         env:
           GH_TOKEN: ${{ github.token }}

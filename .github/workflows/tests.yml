@@ -52,8 +52,7 @@ jobs:
       - name: Install the tool from its package and use it
         run: |
           # Everything that a release packs.
-          dotnet pack src/SynFrameworkEfCore.slnf -c Release -o /tmp/tool -v quiet
-          ls -la /tmp/tool
+          src/pack.sh /tmp/tool
           mkdir /tmp/run && cd /tmp/run
           dotnet tool install SyncFramework.Server --tool-path /tmp/bin --source /tmp/tool
           start() { /tmp/bin/syncframework --node Orders > log.txt 2>&1 & pid=$!; curl -sf --retry 30 --retry-delay 1 --retry-all-errors http://localhost:5200/api/nodes -o /dev/null || { cat log.txt; exit 1; }; }
