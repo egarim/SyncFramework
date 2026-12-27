@@ -14,6 +14,12 @@ namespace BIT.Data.Sync.Client
         public string ServerNodeId { get; set; }
         public string ClientNodeId { get; set; }
 
+        /// <summary>
+        /// True when the server refused the caller: not logged in, blocked, or not allowed on this node. Trying again does not
+        /// help until the login changes; the changes of the device stay in its delta store.
+        /// </summary>
+        public bool AccessDenied { get; set; }
+
     }
     public class SyncServerRequestBase
     {

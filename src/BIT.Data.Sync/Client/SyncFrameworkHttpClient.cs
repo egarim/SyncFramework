@@ -62,7 +62,8 @@ namespace BIT.Data.Sync.Client
                     pushOperationResponse = new PushOperationResponse
                     {
                         Success = false,
-                        Message = $"The server answered {(int)httpResponseMessage.StatusCode} {httpResponseMessage.ReasonPhrase} to the push. {body}".Trim()
+                        AccessDenied = IsAccessDenied(httpResponseMessage),
+                        Message = $"The server answered {(int)httpResponseMessage.StatusCode} {httpResponseMessage.ReasonPhrase} to the push. {ReadReason(body)}".Trim()
                     };
                 }
                 return pushOperationResponse;
@@ -109,7 +110,17 @@ namespace BIT.Data.Sync.Client
         {
             try
             {
-                string responseString = await FetchCore(startIndex, identity, FetchRequestUri, cancellationToken).ConfigureAwait(false);
+                using HttpResponseMessage httpResponseMessage = await FetchCore(startIndex, identity, FetchRequestUri, cancellationToken).ConfigureAwait(false);
+                string responseString = await httpResponseMessage.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false);
+                if (!httpResponseMessage.IsSuccessStatusCode)
+                {
+                    return new FetchOperationResponse
+                    {
+                        Success = false,
+                        AccessDenied = IsAccessDenied(httpResponseMessage),
+                        Message = $"An error occurred while fetching deltas from the server: it answered {(int)httpResponseMessage.StatusCode} {httpResponseMessage.ReasonPhrase}. {ReadReason(responseString)}".Trim()
+                    };
+                }
 
                 using (var ms = new MemoryStream(Encoding.Unicode.GetBytes(responseString)))
                 {
@@ -135,7 +146,32 @@ namespace BIT.Data.Sync.Client
 
         }
 
-        private async Task<string> FetchCore(string startIndex, string identity, string EndPoint, CancellationToken cancellationToken)
+        private static bool IsAccessDenied(HttpResponseMessage response)
+            => response.StatusCode == HttpStatusCode.Unauthorized || response.StatusCode == HttpStatusCode.Forbidden;
+
+        // A refusal carries a normal response, whose message is worth more than its JSON.
+        private static string ReadReason(string body)
+        {
+            try
+            {
+                using var document = JsonDocument.Parse(body);
+                if (document.RootElement.ValueKind == JsonValueKind.Object && document.RootElement.TryGetProperty(nameof(SyncServerResponseBase.Message), out var message) && message.ValueKind == JsonValueKind.String)
+                    return message.GetString();
+            }
+            catch (JsonException)
+            {
+                // Not from a sync server, for example a proxy.
+            }
+            return body;
+        }
+
+        /// <summary>
+        /// Logs this device in with the token that the server's administrator created for it. Use it with an HTTPS address only.
+        /// </summary>
+        public void SetDeviceToken(string token)
+            => _httpClient.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue(SyncDeviceToken.Scheme, token);
+
+        private async Task<HttpResponseMessage> FetchCore(string startIndex, string identity, string EndPoint, CancellationToken cancellationToken)
         {
             if (startIndex == null)
                 startIndex = "";
@@ -158,8 +194,7 @@ namespace BIT.Data.Sync.Client
             }
 
 
-            var response = await _httpClient.GetStringAsync(requestUri).ConfigureAwait(false);
-            return response;
+            return await _httpClient.GetAsync(requestUri, cancellationToken).ConfigureAwait(false);
         }
 
 
