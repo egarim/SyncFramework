@@ -55,6 +55,7 @@ exception type and deltas reach their store at another moment; see Changed. What
   - MySQL: ``ALTER TABLE `Deltas` MODIFY `DeltaId` varchar(128) NULL; CREATE UNIQUE INDEX `IX_Deltas_DeltaId` ON `Deltas` (`DeltaId`);``
 
 ### Fixed
+- Studio: Purge Deltas cleared the first node instead of the selected one (#64).
 - `EfDeltaStore.GetDeltaAsync` compared the delta id with the index and never found a delta (#51).
 - Saving a row with an enum column failed while delta tracking was on (#50).
 - Dates and binary data in format 1 deltas were applied as text or refused. They are now read back as they were saved, to the millisecond, also from deltas that are already stored (#50).
