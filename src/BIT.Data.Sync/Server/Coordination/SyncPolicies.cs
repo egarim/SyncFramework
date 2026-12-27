@@ -152,11 +152,11 @@ namespace BIT.Data.Sync.Server
         public void Update(SyncPolicySettings settings)
         {
             current = new Snapshot(Validated(settings), current.Version + 1);
-            Changed?.Invoke(this, EventArgs.Empty);
+            Changed?.Invoke(this, System.EventArgs.Empty);
         }
 
         /// <summary>The policies were replaced, for example from the console.</summary>
-        public event EventHandler Changed;
+        public event System.EventHandler Changed;
 
         /// <summary>
         /// Reads the policies from a JSON file, and writes them back when they change. Without the file the defaults apply.

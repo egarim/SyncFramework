@@ -2,7 +2,7 @@ using System;
 using System.Threading;
 using System.Threading.Tasks;
 
-namespace BIT.Data.Sync.Console
+namespace BIT.Data.Sync.AspNetCore
 {
     public sealed class SyncConsoleOptions
     {

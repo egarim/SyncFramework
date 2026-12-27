@@ -1,5 +1,5 @@
 using BIT.Data.Sync;
-using BIT.Data.Sync.Console;
+using BIT.Data.Sync.AspNetCore;
 using BIT.Data.Sync.Server;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Http;
