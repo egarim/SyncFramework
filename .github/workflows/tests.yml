@@ -12,13 +12,43 @@ jobs:
   test:
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    # Throwaway databases that live only as long as this job.
+    services:
+      sqlserver:
+        image: mcr.microsoft.com/mssql/server:2022-latest
+        env:
+          ACCEPT_EULA: Y
+          MSSQL_SA_PASSWORD: Throwaway-Test-1
+        ports: ["1433:1433"]
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_PASSWORD: Throwaway-Test-1
+        ports: ["5432:5432"]
+        options: --health-cmd pg_isready --health-interval 5s --health-timeout 5s --health-retries 20
+      mysql:
+        image: mysql:8.4
+        env:
+          MYSQL_ROOT_PASSWORD: Throwaway-Test-1
+        ports: ["3306:3306"]
+        options: --health-cmd "mysqladmin ping -h 127.0.0.1 -pThrowaway-Test-1" --health-interval 5s --health-timeout 5s --health-retries 30
+    env:
+      SqlServerSyncFrameworkTestCnx: Server=localhost,1433;Database=SyncTest;User Id=sa;Password=Throwaway-Test-1;TrustServerCertificate=True
+      SqlServerSyncFrameworkTestDeltaCnx: Server=localhost,1433;Database=SyncTestDeltas;User Id=sa;Password=Throwaway-Test-1;TrustServerCertificate=True
+      PostgresSyncFrameworkTestCnx: Host=localhost;Port=5432;Database=sync_test;Username=postgres;Password=Throwaway-Test-1
+      PostgresSyncFrameworkTestDeltaCnx: Host=localhost;Port=5432;Database=sync_test_deltas;Username=postgres;Password=Throwaway-Test-1
+      MySQLSyncFrameworkTestCnx: Server=127.0.0.1;Port=3306;Database=sync_test;Uid=root;Pwd=Throwaway-Test-1
+      MySQLSyncFrameworkTestDeltaCnx: Server=127.0.0.1;Port=3306;Database=sync_test_deltas;Uid=root;Pwd=Throwaway-Test-1
+      SQLiteSyncFrameworkTestCnx: Data Source=/tmp/sync_test.db
+      SQLiteSyncFrameworkTestDeltaCnx: Data Source=/tmp/sync_test_deltas.db
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-dotnet@v4
         with:
           dotnet-version: 10.0.x
       # Only the packages and their tests: the Studio needs a DevExpress feed.
-      # Tests that need SQL Server, PostgreSQL or MySQL are skipped here.
+      - name: Wait for SQL Server
+        run: timeout 120 bash -c 'until (echo > /dev/tcp/localhost/1433) 2>/dev/null; do sleep 2; done; sleep 10'
       - name: Core tests
         run: dotnet test src/Tests/BIT.Data.Sync.Tests/BIT.Data.Sync.Tests.csproj --logger "console;verbosity=normal"
       - name: EF Core tests

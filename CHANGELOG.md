@@ -9,7 +9,19 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ### Added
 - `OrderScenarioTests`: a mobile order app with an office client and three offline phones, lost connections and repeated pushes (#44). Tests marked `KnownIssue` show open problems and fail once the problem is fixed, so the mark gets removed.
-- GitHub Actions workflow that runs the core and EF Core tests on every pull request, without database servers.
+- GitHub Actions workflow that runs the core and EF Core tests on every pull request, with SQL Server, PostgreSQL and MySQL.
+
+### Changed
+- `EfDeltaStore.SaveDeltasAsync` raises `SavingDelta` for the whole batch before it saves, and `SavedDelta` after all of it is saved. With an `EfSequenceService` on the same database, a batch is saved completely or not at all.
+- New delta databases get a unique index on `DeltaId`. Existing ones keep working without it, but looking for repeated deltas is slower and only one server process at a time is protected. To add it, first remove repeated deltas, then:
+  - SQLite and PostgreSQL: `CREATE UNIQUE INDEX "IX_Deltas_DeltaId" ON "Deltas" ("DeltaId");`
+  - SQL Server: `ALTER TABLE [Deltas] ALTER COLUMN [DeltaId] nvarchar(128) NULL; CREATE UNIQUE INDEX [IX_Deltas_DeltaId] ON [Deltas] ([DeltaId]) WHERE [DeltaId] IS NOT NULL;`
+  - MySQL: ``ALTER TABLE `Deltas` MODIFY `DeltaId` varchar(128) NULL; CREATE UNIQUE INDEX `IX_Deltas_DeltaId` ON `Deltas` (`DeltaId`);``
+
+### Fixed
+- A push repeated after a lost reply was stored twice, and other clients then failed on the second copy. Delta stores now keep one copy per `DeltaId` and the repeated push succeeds (#45).
+- With two pushes at once, a client could pull the higher index before the lower one was saved and never receive the lower one. Indexes now become visible in order (#47).
+- `EfDeltaStore` returned deltas in no defined order; every fetch is now sorted by index (#47).
 
 ---
 

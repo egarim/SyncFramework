@@ -15,6 +15,7 @@ namespace BIT.Data.Sync.Imp
         readonly IList<IDelta> _Deltas;
         public IList<IDelta> Deltas => _Deltas;
         readonly IDictionary<string, SyncStatus> _syncStatus;
+        readonly SemaphoreSlim saveGate = new SemaphoreSlim(1, 1);
         string LastPushedDelta;
         //string LastProcessedDelta;
 
@@ -45,12 +46,23 @@ namespace BIT.Data.Sync.Imp
                 // Check if the event handling should be canceled
                 if (!SavingEventArgs.CustomHandled)
                 {
-                    await SetDeltaIndex(delta);
-                    cancellationToken.ThrowIfCancellationRequested();
-                    Delta item = new Delta(delta);
-                    item.Index = delta.Index;
-                    Deltas.Add(item);
-                    
+                    // Taking an index and storing its delta must not interleave, or a reader could move past a delta that is stored late.
+                    await saveGate.WaitAsync(cancellationToken);
+                    try
+                    {
+                        // A push repeated after a lost reply brings deltas that are already here.
+                        if (delta.DeltaId == null || !Deltas.Any(d => d.DeltaId == delta.DeltaId))
+                        {
+                            await SetDeltaIndex(delta);
+                            Delta item = new Delta(delta);
+                            item.Index = delta.Index;
+                            Deltas.Add(item);
+                        }
+                    }
+                    finally
+                    {
+                        saveGate.Release();
+                    }
                 }
                 SavedDeltaEventArgs saveDeltaBaseEventArgs = new SavedDeltaEventArgs(delta, SavingEventArgs.CustomHandled);
                 OnSavedDelta(saveDeltaBaseEventArgs);

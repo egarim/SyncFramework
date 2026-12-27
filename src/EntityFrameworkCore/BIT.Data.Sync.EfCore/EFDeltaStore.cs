@@ -4,6 +4,7 @@ using BIT.Data.Sync.EventArgs;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Infrastructure;
 using System;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Data;
 using System.Linq;
@@ -57,49 +58,120 @@ namespace BIT.EfCore.Sync
         private void EnsureDatabase()
         {
             using var context = CreateContext();
-            //HACK TEST set EnsureDeleted to ensure a clean delta database for testing
-            if (EnsureDeleted)
+            // Two stores opened at once on a new database must not both try to create its tables.
+            var gate = GateFor(context);
+            gate.Wait();
+            try
             {
-                context.Database.EnsureDeleted();
-            }
+                //HACK TEST set EnsureDeleted to ensure a clean delta database for testing
+                if (EnsureDeleted)
+                {
+                    context.Database.EnsureDeleted();
+                }
 
-            context.Database.EnsureCreated();
+                context.Database.EnsureCreated();
+            }
+            finally
+            {
+                gate.Release();
+            }
         }
+
+        private static SemaphoreSlim GateFor(DeltaDbContext context)
+            => saveGates.GetOrAdd(context.Database.IsRelational() ? context.Database.GetConnectionString() ?? "" : "<non-relational>", _ => new SemaphoreSlim(1, 1));
 
         /// <summary>
         /// A new context for one operation; the caller disposes it.
         /// </summary>
         protected virtual DeltaDbContext CreateContext() => contextFactory();
 
+        // One gate per database, shared by every store in the process: taking an index and saving its delta must not interleave.
+        private static readonly ConcurrentDictionary<string, SemaphoreSlim> saveGates = new ConcurrentDictionary<string, SemaphoreSlim>();
+
+        /// <summary>
+        /// Saves the deltas that are not in the store yet, each with the next index. A delta whose <see cref="IDelta.DeltaId"/> is
+        /// already stored is skipped, so a push that is repeated after a lost reply succeeds and leaves one copy.
+        /// </summary>
+        /// <remarks>
+        /// Indexes become visible in order: no reader can see an index while a lower one is still being saved, so a client
+        /// that moves its position forward never leaves a delta behind. With an <see cref="EfSequenceService"/> on the same
+        /// database the index and the delta share a transaction, which also holds across server processes; with any other
+        /// sequence service it holds inside one process.
+        /// SavingDelta is raised for every delta before the first one is saved, and SavedDelta after all of them are.
+        /// </remarks>
         public async override Task SaveDeltasAsync(IEnumerable<IDelta> deltas, CancellationToken cancellationToken = default)
         {
-            await using var context = CreateContext();
+            cancellationToken.ThrowIfCancellationRequested();
+            var batch = new List<(IDelta Delta, bool CustomHandled)>();
             foreach (IDelta delta in deltas)
             {
-
-                // Create an instance of the custom EventArgs
-                var SavingEventArgs = new SavingDeltaEventArgs(delta);
-
-                // Raise the event
-                OnSavingDelta(SavingEventArgs);
-
-                // Check if the event handling should be canceled
-                if (!SavingEventArgs.CustomHandled)
-                {
-                    cancellationToken.ThrowIfCancellationRequested();
-                    await SetDeltaIndex(delta).ConfigureAwait(false);
-                    EfDelta entity = new EfDelta(delta);
-
-                    context.Deltas.Add(entity);
-                    await context.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
-                   
-                }
-                SavedDeltaEventArgs args = new SavedDeltaEventArgs(delta, SavingEventArgs.CustomHandled);
-                OnSavedDelta(args);
+                var savingEventArgs = new SavingDeltaEventArgs(delta);
+                OnSavingDelta(savingEventArgs);
+                batch.Add((delta, savingEventArgs.CustomHandled));
             }
-            
 
+            var toSave = batch.Where(d => !d.CustomHandled).Select(d => d.Delta).ToList();
+            if (toSave.Count > 0)
+            {
+                await using var context = CreateContext();
+                var gate = GateFor(context);
+                await gate.WaitAsync(cancellationToken).ConfigureAwait(false);
+                try
+                {
+                    if (SequenceService is EfSequenceService sequence && sequence.CanJoin(context))
+                        await SaveInOneTransactionAsync(context, sequence, toSave, cancellationToken).ConfigureAwait(false);
+                    else
+                        await SaveOneByOneAsync(context, toSave, cancellationToken).ConfigureAwait(false);
+                }
+                finally
+                {
+                    gate.Release();
+                }
+            }
+
+            foreach (var (delta, customHandled) in batch)
+                OnSavedDelta(new SavedDeltaEventArgs(delta, customHandled));
         }
+
+        private static async Task SaveInOneTransactionAsync(DeltaDbContext context, EfSequenceService sequence, List<IDelta> deltas, CancellationToken cancellationToken)
+        {
+            await using var transaction = await context.Database.BeginTransactionAsync(cancellationToken).ConfigureAwait(false);
+            // Lock the sequence before looking for repeated deltas, so another server process cannot save the same delta in between.
+            await sequence.LockAsync(context).ConfigureAwait(false);
+            foreach (var delta in await WithoutStoredAsync(context, deltas, cancellationToken).ConfigureAwait(false))
+            {
+                delta.Index = await sequence.NextAsync(context).ConfigureAwait(false);
+                context.Deltas.Add(new EfDelta(delta));
+            }
+            await context.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
+            await transaction.CommitAsync(cancellationToken).ConfigureAwait(false);
+        }
+
+        private async Task SaveOneByOneAsync(DeltaDbContext context, List<IDelta> deltas, CancellationToken cancellationToken)
+        {
+            foreach (var delta in await WithoutStoredAsync(context, deltas, cancellationToken).ConfigureAwait(false))
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                await SetDeltaIndex(delta).ConfigureAwait(false);
+                context.Deltas.Add(new EfDelta(delta));
+                await context.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
+            }
+        }
+
+        private static async Task<List<IDelta>> WithoutStoredAsync(DeltaDbContext context, List<IDelta> deltas, CancellationToken cancellationToken)
+        {
+            var result = new List<IDelta>();
+            var seen = new HashSet<string>(StringComparer.Ordinal);
+            foreach (var delta in deltas)
+            {
+                string id = delta.DeltaId;
+                if (id != null && (!seen.Add(id) || await context.Deltas.AnyAsync(d => d.DeltaId == id, cancellationToken).ConfigureAwait(false)))
+                    continue;
+                result.Add(delta);
+            }
+            return result;
+        }
+
         public override async Task<string> GetLastProcessedDeltaAsync(string identity, CancellationToken cancellationToken = default)
         {
             
@@ -141,7 +213,7 @@ namespace BIT.EfCore.Sync
             startIndex = GuardStartIndex(startIndex);
             cancellationToken.ThrowIfCancellationRequested();
             await using var context = CreateContext();
-            var deltas = await context.Deltas.AsNoTracking().Where(d => d.Index.CompareTo(startIndex) > 0).ToListAsync(cancellationToken).ConfigureAwait(false);
+            var deltas = await context.Deltas.AsNoTracking().Where(d => d.Index.CompareTo(startIndex) > 0).OrderBy(d => d.Index).ToListAsync(cancellationToken).ConfigureAwait(false);
             return deltas.Cast<IDelta>();
         }
   
@@ -151,7 +223,7 @@ namespace BIT.EfCore.Sync
             cancellationToken.ThrowIfCancellationRequested();
             startIndex=GuardStartIndex(startIndex);
             await using var context = CreateContext();
-            var deltas = await context.Deltas.AsNoTracking().Where(d => string.Compare(d.Index, startIndex) > 0 && d.Identity == identity).ToListAsync(cancellationToken).ConfigureAwait(false);
+            var deltas = await context.Deltas.AsNoTracking().Where(d => string.Compare(d.Index, startIndex) > 0 && d.Identity == identity).OrderBy(d => d.Index).ToListAsync(cancellationToken).ConfigureAwait(false);
             return deltas.Cast<IDelta>();
         }
 
@@ -211,7 +283,7 @@ namespace BIT.EfCore.Sync
             await using var context = CreateContext();
             /* By default there is no Ef translation set for string.Compare in PostgreSql. luckily the PostgreSql is by default case sensitive */
             //IQueryable<EFDelta> result = DeltaDbContext.Deltas.Where(d => d.Index.CompareTo(startIndex) > 0 && string.Compare(d.Identity, identity, StringComparison.Ordinal) != 0);
-            IQueryable<EfDelta> result = context.Deltas.AsNoTracking().Where(d => d.Index.CompareTo(startIndex) > 0 && d.Identity != identity);
+            IQueryable<EfDelta> result = context.Deltas.AsNoTracking().Where(d => d.Index.CompareTo(startIndex) > 0 && d.Identity != identity).OrderBy(d => d.Index);
             List<EfDelta> eFDeltas = await result.ToListAsync(cancellationToken).ConfigureAwait(false);
             return eFDeltas.Cast<IDelta>();
         }

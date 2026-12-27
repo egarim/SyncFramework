@@ -92,7 +92,7 @@ namespace BIT.Data.Sync.EfCore.Tests.OrderScenario
             Assert.AreEqual(1, office.Orders.Count());
         }
 
-        [Test, KnownIssue(45)]
+        [Test]
         public async Task APushRepeatedAfterALostReplyIsStoredOnce()
         {
             var phone = world.Phones[0];
@@ -151,7 +151,7 @@ namespace BIT.Data.Sync.EfCore.Tests.OrderScenario
             Assert.AreEqual(world.Phones[0].Dump(), world.Office.Dump());
         }
 
-        [Test, KnownIssue(47)]
+        [Test]
         public async Task DeltasAreFetchedInIndexOrderHoweverTheyAreStored()
         {
             foreach (var index in new[] { "3", "1", "2" })
@@ -168,7 +168,19 @@ namespace BIT.Data.Sync.EfCore.Tests.OrderScenario
             CollectionAssert.AreEqual(new[] { "1", "2", "3" }, all.Select(d => d.Index));
         }
 
-        [Test, KnownIssue(47)]
+        [Test]
+        public async Task TheSamePushArrivingTwiceAtOnceIsStoredOnce()
+        {
+            using var context = world.NewServerContext();
+            var delta = new Delta("Phone1", new byte[] { 1 });
+
+            // Copies, as two requests would bring.
+            await Task.WhenAll(Enumerable.Range(0, 10).Select(_ => Task.Run(() => world.ServerStore.SaveDeltasAsync(new IDelta[] { new Delta(delta) }))));
+
+            Assert.AreEqual(1, await context.Deltas.CountAsync());
+        }
+
+        [Test]
         public async Task ADeltaSavedLateIsNotSkipped()
         {
             world.Dispose();
@@ -227,7 +239,9 @@ namespace BIT.Data.Sync.EfCore.Tests.OrderScenario
         [TestCase(3)]
         public Task ARandomWeekWithLostRequestsEndsEqual(int seed) => RandomWeekAsync(seed, PushFault.RequestLost, competingEdits: false);
 
-        [TestCase(1), KnownIssue(45)]
+        [TestCase(1)]
+        [TestCase(2)]
+        [TestCase(3)]
         public Task ARandomWeekWithLostRepliesEndsEqual(int seed) => RandomWeekAsync(seed, PushFault.ReplyLost, competingEdits: false);
 
         [TestCase(1), KnownIssue(62)]
