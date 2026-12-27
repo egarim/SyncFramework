@@ -1,0 +1,207 @@
+using BIT.Data.Sync.Client;
+using BIT.Data.Sync.EfCore.MySql;
+using BIT.Data.Sync.EfCore.Npgsql;
+using BIT.Data.Sync.EfCore.SQLite;
+using BIT.Data.Sync.EfCore.SqlServer;
+using BIT.Data.Sync.EventArgs;
+using BIT.Data.Sync.Imp;
+using BIT.Data.Sync.Server;
+using BIT.EfCore.Sync;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.DependencyInjection;
+using NUnit.Framework;
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using System.Threading.Tasks;
+
+namespace BIT.Data.Sync.EfCore.Tests.OrderScenario
+{
+    /// <summary>
+    /// The parts of applying a delta that depend on the database, on each supported one. SQL Server, PostgreSQL and MySQL are
+    /// skipped without the connection strings that <see cref="AllDatabaseTests"/> uses.
+    /// </summary>
+    [NonParallelizable]
+    [TestFixture("SQLite")]
+    [TestFixture("SqlServer"), Category("RequiresDatabaseServer")]
+    [TestFixture("Postgres"), Category("RequiresDatabaseServer")]
+    [TestFixture("MySQL"), Category("RequiresDatabaseServer")]
+    public class EveryDatabaseTests
+    {
+        private const string NodeId = "Orders";
+        private readonly string engine;
+        private OrderAppWorld world;
+        private MemoryDeltaStore serverStore;
+        private SyncFrameworkServer server;
+        private IServiceProvider services;
+        private IServiceProvider writer;
+        private DbContextOptions dataOptions;
+
+        public EveryDatabaseTests(string engine)
+        {
+            this.engine = engine;
+        }
+
+        [SetUp]
+        public void SetUp()
+        {
+            string data = null, deltas = null;
+            if (engine != "SQLite")
+            {
+                data = Environment.GetEnvironmentVariable($"{engine}SyncFrameworkTestCnx");
+                deltas = Environment.GetEnvironmentVariable($"{engine}SyncFrameworkTestDeltaCnx");
+                if (string.IsNullOrWhiteSpace(data) || string.IsNullOrWhiteSpace(deltas))
+                    Assert.Ignore($"Set {engine}SyncFrameworkTestCnx and {engine}SyncFrameworkTestDeltaCnx to run this test on {engine}.");
+            }
+
+            world = new OrderAppWorld();
+            writer = null;
+            data ??= world.ConnectionString("target-data");
+            deltas ??= world.ConnectionString("target-deltas");
+            serverStore = new MemoryDeltaStore();
+            server = new SyncFrameworkServer(new SyncServerNode(serverStore, null, NodeId));
+            services = NewServices("Target", engine, deltas);
+            dataOptions = Use(new DbContextOptionsBuilder(), engine, data).Options;
+
+            EfDeltaStore.EnsureDeleted = true;
+            using (var context = NewContext())
+            {
+                context.Database.EnsureDeleted();
+                context.Database.EnsureCreated();
+            }
+            EfDeltaStore.EnsureDeleted = false;
+        }
+
+        [TearDown]
+        public void TearDown()
+        {
+            EfDeltaStore.EnsureDeleted = false;
+            world?.Dispose();
+        }
+
+        [Test]
+        public async Task UpdatesAndDeletesAreAppliedAndCounted()
+        {
+            var order = new Order { Number = "W-1", Status = "Pending", Lines = { new OrderLine { Product = "Coffee", Quantity = 1 }, new OrderLine { Product = "Sugar", Quantity = 2 } } };
+            var problems = await ApplyAsync(
+                c => c.Add(order),
+                c => c.Orders.Single().Status = "Delivered",
+                c => c.Remove(c.OrderLines.Single(l => l.Product == "Sugar")));
+
+            Assert.IsEmpty(problems, "every row was there");
+            using (var context = NewContext())
+            {
+                Assert.AreEqual("Delivered", context.Orders.Single().Status);
+                Assert.AreEqual("Coffee", context.OrderLines.Single().Product);
+            }
+
+            using (var context = NewContext())
+            {
+                context.EnableDeltaTracking = false;
+                context.RemoveRange(context.OrderLines);
+                context.RemoveRange(context.Orders);
+                context.SaveChanges();
+            }
+            problems = await ApplyAsync(c => c.Orders.Single().Status = "Cancelled", c => c.Remove(c.OrderLines.Single()));
+
+            Assert.AreEqual(new[] { DeltaProblemReason.RowNotFound, DeltaProblemReason.RowNotFound }, problems.Select(p => p.Reason).ToArray(), "the update and the delete found no row");
+        }
+
+        [Test]
+        public async Task ADeltaIsAppliedOnceAndAFailedOneLeavesNothing()
+        {
+            var order = new Order { Number = "W-1", Status = "Pending", Lines = { new OrderLine { Product = "Coffee", Quantity = 1 } } };
+            await ApplyAsync(c => c.Add(order));
+            var deltas = (await serverStore.GetDeltasAsync("")).ToList();
+            using (var context = NewContext())
+                await context.DeltaProcessor.ProcessDeltasAsync(deltas, default);
+
+            // The order can be inserted, but its line repeats a key that another order uses.
+            var repeated = new Delta(deltas[0]) { DeltaId = Guid.NewGuid().ToString() };
+            using (var context = NewContext())
+            {
+                context.EnableDeltaTracking = false;
+                context.RemoveRange(context.OrderLines);
+                context.RemoveRange(context.Orders);
+                context.SaveChanges();
+            }
+            using (var context = NewContext())
+            {
+                context.EnableDeltaTracking = false;
+                context.Add(new Order { Number = "Other", Status = "Pending", Lines = { new OrderLine { Id = order.Lines[0].Id, Product = "Tea", Quantity = 1 } } });
+                context.SaveChanges();
+            }
+            using (var context = NewContext())
+            {
+                var error = Assert.ThrowsAsync<DeltaProcessingException>(() => context.DeltaProcessor.ProcessDeltasAsync(new[] { repeated }, default));
+                Assert.AreEqual(repeated.DeltaId, error.Delta.DeltaId);
+            }
+            using (var context = NewContext())
+                Assert.AreEqual("Other", context.Orders.Single().Number, "the order of the failed delta was not kept");
+        }
+
+        /// <summary>Makes the changes on a SQLite client, one delta each, and pulls them into the database under test.</summary>
+        private async Task<List<DeltaProblemEventArgs>> ApplyAsync(params Action<OrderAppDbContext>[] changes)
+        {
+            writer ??= NewServices("Writer", "SQLite", world.ConnectionString("writer-deltas"));
+            OrderAppDbContext NewWriter()
+            {
+                var context = new OrderAppDbContext(Use(new DbContextOptionsBuilder(), "SQLite", world.ConnectionString("writer-data")).Options, writer);
+                context.Database.EnsureCreated();
+                return context;
+            }
+            foreach (var change in changes)
+                using (var context = NewWriter())
+                {
+                    change(context);
+                    await context.SaveChangesAsync();
+                }
+            using (var context = NewWriter())
+                Assert.IsTrue((await context.PushAsync()).Success);
+
+            var problems = new List<DeltaProblemEventArgs>();
+            using (var context = NewContext())
+            {
+                ((DeltaProcessorBase)context.DeltaProcessor).DeltaProblem += (_, e) => problems.Add(e);
+                var response = await context.PullAsync();
+                Assert.IsTrue(response.Success, response.Message);
+            }
+            return problems;
+        }
+
+        private OrderAppDbContext NewContext()
+        {
+            var context = new OrderAppDbContext(dataOptions, services);
+            _ = context.Model;
+            return context;
+        }
+
+        private IServiceProvider NewServices(string identity, string engine, string deltas)
+        {
+            var collection = new ServiceCollection();
+            collection.AddEfSynchronization(o => Use(o, engine, deltas), new SyncFrameworkInMemoryClient(server, NodeId), identity,
+                new SqliteDeltaGenerator(), new SqlServerDeltaGenerator(), new NpgsqlDeltaGenerator(), new MySqlDeltaGenerator());
+            switch (engine)
+            {
+                case "SQLite": collection.AddEntityFrameworkSqlite(); break;
+                case "SqlServer": collection.AddEntityFrameworkSqlServer(); break;
+                case "Postgres": collection.AddEntityFrameworkNpgsql(); break;
+                case "MySQL": collection.AddEntityFrameworkMySQL(); break;
+            }
+            collection.AddSingleton(typeof(ISequencePrefixStrategy), new YearSequencePrefixStrategy());
+            collection.AddSingleton(typeof(ISequenceService), typeof(EfSequenceService));
+            return collection.BuildServiceProvider();
+        }
+
+        private static DbContextOptionsBuilder Use(DbContextOptionsBuilder options, string engine, string connectionString)
+        {
+            switch (engine)
+            {
+                case "SqlServer": return options.UseSqlServer(connectionString);
+                case "Postgres": return options.UseNpgsql(connectionString);
+                case "MySQL": return options.UseMySQL(connectionString);
+                default: return options.UseSqlite(connectionString);
+            }
+        }
+    }
+}

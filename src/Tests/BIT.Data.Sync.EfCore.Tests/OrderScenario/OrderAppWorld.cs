@@ -71,7 +71,8 @@ namespace BIT.Data.Sync.EfCore.Tests.OrderScenario
             try { Directory.Delete(folder, true); } catch (IOException) { }
         }
 
-        private string ConnectionString(string name) => $"Data Source={Path.Combine(folder, name + ".db")}";
+        /// <summary>A SQLite file that is deleted with this world.</summary>
+        public string ConnectionString(string name) => $"Data Source={Path.Combine(folder, name + ".db")}";
     }
 
     /// <summary>
