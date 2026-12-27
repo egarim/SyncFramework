@@ -58,14 +58,27 @@ namespace BIT.EfCore.Sync
         private void EnsureDatabase()
         {
             using var context = CreateContext();
-            //HACK TEST set EnsureDeleted to ensure a clean delta database for testing
-            if (EnsureDeleted)
+            // Two stores opened at once on a new database must not both try to create its tables.
+            var gate = GateFor(context);
+            gate.Wait();
+            try
             {
-                context.Database.EnsureDeleted();
-            }
+                //HACK TEST set EnsureDeleted to ensure a clean delta database for testing
+                if (EnsureDeleted)
+                {
+                    context.Database.EnsureDeleted();
+                }
 
-            context.Database.EnsureCreated();
+                context.Database.EnsureCreated();
+            }
+            finally
+            {
+                gate.Release();
+            }
         }
+
+        private static SemaphoreSlim GateFor(DeltaDbContext context)
+            => saveGates.GetOrAdd(context.Database.IsRelational() ? context.Database.GetConnectionString() ?? "" : "<non-relational>", _ => new SemaphoreSlim(1, 1));
 
         /// <summary>
         /// A new context for one operation; the caller disposes it.
@@ -101,8 +114,7 @@ namespace BIT.EfCore.Sync
             if (toSave.Count > 0)
             {
                 await using var context = CreateContext();
-                string database = context.Database.IsRelational() ? context.Database.GetConnectionString() ?? "" : "<non-relational>";
-                var gate = saveGates.GetOrAdd(database, _ => new SemaphoreSlim(1, 1));
+                var gate = GateFor(context);
                 await gate.WaitAsync(cancellationToken).ConfigureAwait(false);
                 try
                 {
