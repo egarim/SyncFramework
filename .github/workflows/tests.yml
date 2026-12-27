@@ -49,6 +49,8 @@ jobs:
       # Only the packages and their tests: the Studio needs a DevExpress feed.
       - name: Wait for SQL Server
         run: timeout 120 bash -c 'until (echo > /dev/tcp/localhost/1433) 2>/dev/null; do sleep 2; done; sleep 10'
+      - name: Build the Dashboard
+        run: dotnet build src/Tools/SyncFramework.Dashboard/SyncFramework.Dashboard.csproj -v quiet
       - name: Core tests
         run: dotnet test src/Tests/BIT.Data.Sync.Tests/BIT.Data.Sync.Tests.csproj --logger "console;verbosity=normal"
       - name: EF Core tests

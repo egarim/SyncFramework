@@ -124,6 +124,31 @@ public class SyncController : SyncControllerBase
 ```
 
 
+### Device login
+
+Without it, a sync server accepts everyone who can reach it. Turn it on before you publish one, and use HTTPS.
+
+With one token per device:
+
+```csharp
+// Once per device. The token goes to the device, the hash stays on the server.
+string token = SyncDeviceToken.Create();
+string hash = SyncDeviceToken.Hash(token);
+
+// Server
+builder.Services.AddSyncDeviceLogin(new InMemorySyncDeviceStore()   // or your own ISyncDeviceStore
+    .Add(new SyncDevice { Identity = "Phone1", Nodes = { "Orders" } }, hash));
+app.UseAuthentication();   // before MapControllers
+
+// Device
+var client = new SyncFrameworkHttpClient("https://example.com/sync/", "Orders");
+client.SetDeviceToken(token);
+```
+
+With the login of your own application, such as JWT, call `AddSyncAccessControl()` and put the claims of `SyncClaims` into the token.
+
+Either way a device can only push and fetch as itself, on its own nodes. A refused device gets a response with `AccessDenied`, and its changes stay in its delta store.
+
 ### In-process server (tests, simulations)
 
 The server needs no HTTP. `SyncFrameworkInMemoryClient` talks to an `ISyncFrameworkServer` in the same process and behaves like the HTTP client:

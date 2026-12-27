@@ -11,6 +11,9 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 - `OrderScenarioTests`: a mobile order app with an office client and three offline phones, lost connections and repeated pushes (#44). Tests marked `KnownIssue` show open problems and fail once the problem is fixed, so the mark gets removed.
 - GitHub Actions workflow that runs the core and EF Core tests on every pull request, with SQL Server, PostgreSQL and MySQL.
 
+- Device login for sync servers: `AddSyncDeviceLogin` with one token per device, or `AddSyncAccessControl` with the login of the application. A device can only push and fetch as itself, on its own nodes, and only an administrator can register nodes. Off by default (#49).
+- `AccessDenied` in push and fetch responses, and `SyncFrameworkHttpClient.SetDeviceToken` (#49).
+- The Dashboard reads its devices from the `SyncDevices` configuration and warns when there are none (#49).
 - Delta format 2, turned on with `AddRowChangeDeltas`: a delta carries the changed rows, their original values, the last index the device had seen and the schema version, and no SQL. The receiver builds its own commands, only for tables and columns of its model and only by primary key, so no delta generators are needed (#50, #29).
 - `AddRowChangeDeltas(acceptSqlDeltas: false)` refuses deltas in format 1, which run SQL text of the sender. By default clients keep writing format 1 and reading both, so turn format 2 on once every client has this version (#50).
 - `DeltaProcessorBase.DeltaProblem`: tells the application when an update or delete matches no row, or a delta fails, and lets it stop or continue (#48).

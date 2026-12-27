@@ -38,6 +38,27 @@ namespace BIT.Data.Sync.AspNetCore.Controllers
             _logger = logger;
             _SyncServer = SyncServer;
         }
+        /// <summary>
+        /// Asks the server's <see cref="ISyncAccessPolicy"/>, when it has one, and sets the status code of a refusal.
+        /// Without a policy every caller is allowed and the result has no device.
+        /// </summary>
+        /// <param name="operation">What the caller asks for</param>
+        /// <param name="nodeId">The server node</param>
+        /// <param name="identity">The identity in the request, or null when it does not name one</param>
+        protected virtual async Task<SyncAccessResult> AuthorizeAsync(SyncOperation operation, string nodeId, string identity)
+        {
+            var policy = HttpContext.RequestServices.GetService<ISyncAccessPolicy>();
+            if (policy == null)
+                return SyncAccessResult.Allow(null);
+            var result = await policy.AuthorizeAsync(new SyncAccessRequest(operation, nodeId, identity, HttpContext.User), HttpContext.RequestAborted);
+            if (result.Status != SyncAccessStatus.Allowed)
+            {
+                Response.StatusCode = result.Status == SyncAccessStatus.NotAuthenticated ? 401 : 403;
+                _logger.LogWarning("{Operation} on node {NodeId} refused: {Reason}", operation, nodeId, result.Reason);
+            }
+            return result;
+        }
+
         [HttpPost(nameof(Push))]
         public virtual async Task<string> Push()
         {
@@ -46,6 +67,10 @@ namespace BIT.Data.Sync.AspNetCore.Controllers
             {
                
                 string NodeId = GetHeader("NodeId");
+                // Before reading the body, so a caller that is not logged in cannot make the server parse anything.
+                var access = await AuthorizeAsync(SyncOperation.Push, NodeId, null);
+                if (access.Status != SyncAccessStatus.Allowed)
+                    return CreatePushResponse(Refused(pushOperationResponse, access));
                 var stream = new StreamReader(this.Request.Body);
                 var body = await stream.ReadToEndAsync();
 
@@ -56,6 +81,13 @@ namespace BIT.Data.Sync.AspNetCore.Controllers
                     DataContractJsonSerializer deserialized = new DataContractJsonSerializer(typeof(List<Delta>));
                     List<Delta> Deltas = (List<Delta>)deserialized.ReadObject(ms);
                     pushOperationResponse.ClientNodeId = Deltas.FirstOrDefault()?.Identity;
+                    // Every delta, not only the first: one push must not bring the changes of another device.
+                    foreach (var identity in Deltas.Select(d => d.Identity ?? "").Distinct())
+                    {
+                        access = await AuthorizeAsync(SyncOperation.Push, NodeId, identity);
+                        if (access.Status != SyncAccessStatus.Allowed)
+                            return CreatePushResponse(Refused(pushOperationResponse, access));
+                    }
                     await _SyncServer.SaveDeltasAsync(NodeId, Deltas, new CancellationToken());
                     var Message = $"Push to node:{NodeId}{Environment.NewLine}Deltas Received:{Deltas.Count}{Environment.NewLine}Identity:{Deltas.FirstOrDefault()?.Identity}";
                     _logger.LogInformation(Message);
@@ -93,18 +125,30 @@ namespace BIT.Data.Sync.AspNetCore.Controllers
                 pushOperationResponse.Success = false;
                 pushOperationResponse.Message = ex.Message;
             }
-            DataContractJsonSerializer js = new DataContractJsonSerializer(typeof(PushOperationResponse));
-            MemoryStream msObj = new MemoryStream();
-            js.WriteObject(msObj, pushOperationResponse);
-            msObj.Position = 0;
-            StreamReader sr = new StreamReader(msObj);
-            string ResponseString = sr.ReadToEnd();
-            return ResponseString;
+            return CreatePushResponse(pushOperationResponse);
           
 
 
 
         }
+        private static T Refused<T>(T response, SyncAccessResult access) where T : SyncServerResponseBase
+        {
+            response.Success = false;
+            response.AccessDenied = true;
+            response.Message = access.Reason;
+            return response;
+        }
+
+        private static string CreatePushResponse(PushOperationResponse pushOperationResponse)
+        {
+            DataContractJsonSerializer js = new DataContractJsonSerializer(typeof(PushOperationResponse));
+            MemoryStream msObj = new MemoryStream();
+            js.WriteObject(msObj, pushOperationResponse);
+            msObj.Position = 0;
+            StreamReader sr = new StreamReader(msObj);
+            return sr.ReadToEnd();
+        }
+
         [HttpGet("Fetch")]
         public virtual async Task<string> Fetch(string startIndex, string identity)
         {
@@ -114,6 +158,12 @@ namespace BIT.Data.Sync.AspNetCore.Controllers
                 fetchOperationResponse.ClientNodeId = identity;
                 string NodeId = GetHeader("NodeId");
                 fetchOperationResponse.ServerNodeId=NodeId;
+
+                var access = string.IsNullOrEmpty(identity)
+                    ? await AuthorizeAsync(SyncOperation.Restore, NodeId, null)
+                    : await AuthorizeAsync(SyncOperation.Fetch, NodeId, identity);
+                if (access.Status != SyncAccessStatus.Allowed)
+                    return CreateFetchResponse(Refused(fetchOperationResponse, access));
 
                 var Message = $"Fetch from node:{NodeId}{Environment.NewLine}Start delta index:{startIndex}{Environment.NewLine}Client identity:{identity}";
                 _logger.LogInformation(Message);
@@ -229,6 +279,9 @@ namespace BIT.Data.Sync.AspNetCore.Controllers
         [HttpPost("RegisterNode")]
         public virtual async Task<IActionResult> RegisterNode()
         {
+            var access = await AuthorizeAsync(SyncOperation.RegisterNode, null, null);
+            if (access.Status != SyncAccessStatus.Allowed)
+                return StatusCode(Response.StatusCode, access.Reason);
             using var stream = new StreamReader(this.Request.Body);
             var body = await stream.ReadToEndAsync();
 
