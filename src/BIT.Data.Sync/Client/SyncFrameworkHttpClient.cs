@@ -103,7 +103,7 @@ namespace BIT.Data.Sync.Client
             }
 
 
-            return await _httpClient.PostAsync(PushRequestUri, data, cancellationToken).ConfigureAwait(false);
+            return await SendAsync(new HttpRequestMessage(HttpMethod.Post, PushRequestUri) { Content = data }, cancellationToken).ConfigureAwait(false);
         }
 
         public virtual async Task<FetchOperationResponse> FetchAsync(string startIndex, string identity, CancellationToken cancellationToken = default)
@@ -194,9 +194,34 @@ namespace BIT.Data.Sync.Client
             }
 
 
-            return await _httpClient.GetAsync(requestUri, cancellationToken).ConfigureAwait(false);
+            return await SendAsync(new HttpRequestMessage(HttpMethod.Get, requestUri), cancellationToken).ConfigureAwait(false);
         }
 
+
+        /// <summary>
+        /// Gets or sets the version of the app's schema, which the server compares with its policy.
+        /// </summary>
+        public string SchemaVersion { get; set; }
+
+        /// <summary>The header with <see cref="SchemaVersion"/>.</summary>
+        public const string SchemaVersionHeader = "SyncSchemaVersion";
+
+        /// <summary>The header with the device's clock.</summary>
+        public const string SentHeader = "SyncSentUtc";
+
+        /// <summary>
+        /// Sends a request with what the server wants to know about the device.
+        /// </summary>
+        protected internal async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken, HttpCompletionOption completion = HttpCompletionOption.ResponseContentRead)
+        {
+            using (request)
+            {
+                request.Headers.Add(SentHeader, DateTime.UtcNow.ToString("O", System.Globalization.CultureInfo.InvariantCulture));
+                if (SchemaVersion != null)
+                    request.Headers.Add(SchemaVersionHeader, SchemaVersion);
+                return await _httpClient.SendAsync(request, completion, cancellationToken).ConfigureAwait(false);
+            }
+        }
 
         void DebugRequests(string Uri)
         {

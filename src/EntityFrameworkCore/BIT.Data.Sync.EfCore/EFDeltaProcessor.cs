@@ -279,7 +279,10 @@ namespace BIT.Data.Sync.EfCore
                     throw new InvalidOperationException("Row changes can only be applied by a processor that was created with a DbContext, because its model says which tables and columns exist.");
                 rowChangeCommands ??= new ModelRowChangeCommands(_dBContext);
                 foreach (var change in payload.Changes)
-                    yield return rowChangeCommands.Create((DbConnection)connection, change);
+                {
+                    foreach (var command in rowChangeCommands.CreateAll((DbConnection)connection, change))
+                        yield return command;
+                }
                 yield break;
             }
 

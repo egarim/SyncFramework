@@ -18,6 +18,8 @@ namespace BIT.Data.Sync.EfCore.Tests.OrderScenario
         /// <summary>Device prefix plus sequence, so two offline phones never create the same number.</summary>
         public string Number { get; set; }
         public string Status { get; set; }
+        public Guid? CustomerId { get; set; }
+        public Customer Customer { get; set; }
         public List<OrderLine> Lines { get; set; } = new List<OrderLine>();
     }
 
@@ -76,6 +78,7 @@ namespace BIT.Data.Sync.EfCore.Tests.OrderScenario
         {
             modelBuilder.Entity<Customer>().Property(c => c.Id).ValueGeneratedNever();
             modelBuilder.Entity<Order>().Property(o => o.Id).ValueGeneratedNever();
+            modelBuilder.Entity<Order>().HasOne(o => o.Customer).WithMany().HasForeignKey(o => o.CustomerId).OnDelete(DeleteBehavior.Restrict);
             modelBuilder.Entity<OrderLine>().Property(l => l.Id).ValueGeneratedNever();
             modelBuilder.Entity<StockMovement>().Property(s => s.Id).ValueGeneratedNever();
             modelBuilder.Entity<Sample>().Property(s => s.Id).ValueGeneratedNever();

@@ -32,13 +32,21 @@ namespace BIT.Data.Sync.Client
         /// </summary>
         public SyncDevice Device { get; set; }
 
+        /// <summary>The version of the app's schema, which the server compares with its policy.</summary>
+        public string SchemaVersion { get; set; }
+
+        /// <summary>The clock of the device.</summary>
+        public Func<DateTime> UtcNow { get; set; } = () => DateTime.UtcNow;
+
+        private SyncClientInfo ClientInfo() => new SyncClientInfo { SchemaVersion = SchemaVersion, SentUtc = UtcNow() };
+
         public async Task<PushOperationResponse> PushAsync(IEnumerable<IDelta> Deltas, CancellationToken cancellationToken)
         {
             var response = new PushOperationResponse { ServerNodeId = ServerNodeId };
             try
             {
                 var copies = Deltas.Select(d => (IDelta)new Delta(d)).ToList();
-                response = await _server.PushAsync(ServerNodeId, copies, Device, cancellationToken).ConfigureAwait(false);
+                response = await _server.PushAsync(ServerNodeId, copies, Device, cancellationToken, ClientInfo()).ConfigureAwait(false);
             }
             catch (OperationCanceledException)
             {
@@ -57,12 +65,7 @@ namespace BIT.Data.Sync.Client
             var response = new FetchOperationResponse { ServerNodeId = ServerNodeId, ClientNodeId = identity };
             try
             {
-                startIndex ??= "";
-                var deltas = string.IsNullOrEmpty(identity)
-                    ? await _server.GetDeltasAsync(ServerNodeId, startIndex, cancellationToken).ConfigureAwait(false)
-                    : await _server.GetDeltasFromOtherNodes(ServerNodeId, startIndex, identity, cancellationToken).ConfigureAwait(false);
-                response.Deltas.AddRange(deltas.Select(d => new Delta(d)));
-                response.Success = true;
+                response = await _server.FetchAsync(ServerNodeId, startIndex, identity, cancellationToken, ClientInfo()).ConfigureAwait(false);
             }
             catch (OperationCanceledException)
             {

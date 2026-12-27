@@ -24,7 +24,7 @@ namespace BIT.Data.Sync.EfCore.Tests.OrderScenario
         private readonly bool ensureDeletedBefore;
         private readonly string folder;
 
-        public OrderAppWorld(DeltaFormat format, Func<Func<DeltaDbContext>, ISequenceService> serverSequence = null)
+        public OrderAppWorld(DeltaFormat format, Func<Func<DeltaDbContext>, ISequenceService> serverSequence = null, SyncCoordinatorOptions coordination = null)
         {
             // Other tests turn this static switch on; here it would erase a device's deltas whenever its store is created.
             ensureDeletedBefore = EfDeltaStore.EnsureDeleted;
@@ -38,9 +38,16 @@ namespace BIT.Data.Sync.EfCore.Tests.OrderScenario
             serverSequence ??= factory => new EfSequenceService(new YearSequencePrefixStrategy(), factory);
             ServerStore = new EfDeltaStore(NewServerContext, serverSequence(NewServerContext));
             ServerNode = new SyncServerNode(ServerStore, null, NodeId);
+            if (coordination != null)
+            {
+                using (var model = new Device("Model", format, ConnectionString("model-data"), ConnectionString("model-deltas"), new UnreliableConnection(null)).NewContext())
+                    coordination.References = SyncReferences.FromModel(model.Model);
+                NewCoordinator = documents => new SyncCoordinator(NodeId, ServerStore, documents, coordination);
+                ServerNode.Coordinator = NewCoordinator(new EfSyncDocumentStore(NewServerContext));
+            }
             var server = new SyncFrameworkServer(ServerNode);
 
-            Device NewDevice(string name) => new Device(name, format, ConnectionString(name + "-data"), ConnectionString(name + "-deltas"),
+            NewDevice = name => new Device(name, format, ConnectionString(name + "-data"), ConnectionString(name + "-deltas"),
                 new UnreliableConnection(new SyncFrameworkInMemoryClient(server, NodeId)
                 {
                     Device = new SyncDevice { Identity = name, Groups = { name.StartsWith("Phone") ? "Phones" : "Desks" } }
@@ -50,6 +57,14 @@ namespace BIT.Data.Sync.EfCore.Tests.OrderScenario
         }
 
         public Func<DeltaDbContext> NewServerContext { get; }
+
+        /// <summary>Makes another coordinator for the same node, as a server does when it starts again.</summary>
+        public Func<ISyncDocumentStore, SyncCoordinator> NewCoordinator { get; }
+
+        public SyncCoordinator Coordinator => ServerNode.Coordinator;
+
+        /// <summary>Makes a device that was never connected.</summary>
+        public Func<string, Device> NewDevice { get; }
         public EfDeltaStore ServerStore { get; }
         public SyncServerNode ServerNode { get; }
         public Device Office { get; }
@@ -184,7 +199,7 @@ namespace BIT.Data.Sync.EfCore.Tests.OrderScenario
             foreach (var c in context.Customers.AsNoTracking().AsEnumerable().OrderBy(c => c.Id))
                 text.AppendLine($"Customer {c.Id} {c.Name} {c.Phone}");
             foreach (var o in context.Orders.AsNoTracking().AsEnumerable().OrderBy(o => o.Number).ThenBy(o => o.Id))
-                text.AppendLine($"Order {o.Number} {o.Id} {o.Status}");
+                text.AppendLine($"Order {o.Number} {o.Id} {o.Status} {o.CustomerId}");
             foreach (var l in context.OrderLines.AsNoTracking().AsEnumerable().OrderBy(l => l.Id))
                 text.AppendLine($"Line {l.Id} of {l.OrderId} {l.Product} {l.Quantity}");
             foreach (var s in context.StockMovements.AsNoTracking().AsEnumerable().OrderBy(s => s.Id))

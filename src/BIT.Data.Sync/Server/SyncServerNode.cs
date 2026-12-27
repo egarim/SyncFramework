@@ -8,7 +8,7 @@ using BIT.Data.Sync.EventArgs;
 namespace BIT.Data.Sync.Server
 {
 
-    public class SyncServerNode : IServerSyncEndpoint, ISyncServerNodeWithEvents, IGuardedSyncEndpoint
+    public class SyncServerNode : IServerSyncEndpoint, ISyncServerNodeWithEvents, IGuardedSyncEndpoint, ICoordinatedSyncEndpoint
     {
         IDeltaStore deltaStore;
         IDeltaProcessor deltaProcessor;
@@ -40,6 +40,11 @@ namespace BIT.Data.Sync.Server
         /// Add them before the server starts. None by default.
         /// </summary>
         public IList<IDeltaGuard> Guards { get; } = new List<IDeltaGuard>();
+
+        /// <summary>
+        /// Gets or sets what checks the changes for conflicts and knows the devices; null to only store and forward deltas.
+        /// </summary>
+        public SyncCoordinator Coordinator { get; set; }
 
         public event EventHandler<NodeSavingDeltaEventArgs> NodeSavingDelta;
         public event EventHandler<NodeSavedDeltaEventArgs> NodeSavedDelta;

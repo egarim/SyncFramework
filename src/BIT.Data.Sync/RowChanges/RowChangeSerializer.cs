@@ -416,6 +416,7 @@ namespace BIT.Data.Sync
                 case "Insert": operation = RowChangeOperation.Insert; return true;
                 case "Update": operation = RowChangeOperation.Update; return true;
                 case "Delete": operation = RowChangeOperation.Delete; return true;
+                case "Upsert": operation = RowChangeOperation.Upsert; return true;
                 default: operation = default; return false;
             }
         }
@@ -482,7 +483,7 @@ namespace BIT.Data.Sync
         private static string Describe(string context) => context == RowContext ? "Row change payload" : $"Column '{context}'";
 
         private static bool IsDefinedOperation(RowChangeOperation operation) =>
-            operation == RowChangeOperation.Insert || operation == RowChangeOperation.Update || operation == RowChangeOperation.Delete;
+            operation == RowChangeOperation.Insert || operation == RowChangeOperation.Update || operation == RowChangeOperation.Delete || operation == RowChangeOperation.Upsert;
 
         private static string AllowedList() => "null, " + string.Join(", ", RowValueTypes.Allowed.Select(t => t.Name));
 
