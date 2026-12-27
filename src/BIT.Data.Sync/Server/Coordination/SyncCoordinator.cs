@@ -476,18 +476,19 @@ namespace BIT.Data.Sync.Server
                     writes.Add(new RowChange { Table = state.Row.Table, Operation = RowChangeOperation.Update, Keys = state.Row.Keys, Columns = state.Row.Columns });
             }
 
-            // Rows go before the writes, so their unique values are free, unless a row that stays may still point to them there.
+            // Rows go before the writes, so their unique values are free, unless a row that stays may still point to them on the
+            // device. Only the tables tell: what the device did there may be something that the server did not take.
             var first = new List<RowChange>();
             var last = new List<RowChange>();
-            var later = new HashSet<string>();
-            foreach (var (id, row, state) in Enumerable.Reverse(ordered).Where(o => o.State?.Exists != true).OrderByDescending(o => references.Depth(o.Row.Table)))
+            var later = new HashSet<string>(writes.Select(w => RowValues.TableName(w.Table)));
+            foreach (var (_, row, state) in Enumerable.Reverse(ordered).Where(o => o.State?.Exists != true).OrderByDescending(o => references.Depth(o.Row.Table)))
             {
                 if (state == null && node.UnknownHistory)
                     continue;
                 var delete = new RowChange { Table = row.Table, Operation = RowChangeOperation.Delete, Keys = row.Keys };
-                bool used = (await rows.GetUsersAsync(id, cancellationToken).ConfigureAwait(false)).Any(u => u.Row.Exists || later.Contains(u.Id));
+                bool used = references.To(row.Table).Any(r => later.Contains(RowValues.TableName(r.Table)));
                 if (used)
-                    later.Add(id);
+                    later.Add(RowValues.TableName(row.Table));
                 (used ? last : first).Add(delete);
             }
 
