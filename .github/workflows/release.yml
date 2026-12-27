@@ -1,0 +1,31 @@
+name: Release
+
+# A tag such as v4.0.0 builds the packages and makes a GitHub release with them.
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 10.0.x
+      - name: The tag must match the version
+        run: grep -q "<BitDataSyncNugetVersion>${GITHUB_REF_NAME#v}<" src/Directory.Build.props
+      - name: Pack
+        run: dotnet pack src/SynFrameworkEfCore.slnf -c Release -o packages -v quiet && ls -la packages
+      - name: Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # The notes are the section of this version in the changelog.
+          awk -v v="[BIT.Data.Sync ${GITHUB_REF_NAME#v} " 'index($0, "## " v) == 1 { on = 1; next } on && /^(---|## )/ { exit } on' CHANGELOG.md > notes.md
+          test -s notes.md
+          gh release create "$GITHUB_REF_NAME" packages/*.nupkg --title "SyncFramework ${GITHUB_REF_NAME#v}" --notes-file notes.md

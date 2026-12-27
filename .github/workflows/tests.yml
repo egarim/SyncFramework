@@ -51,7 +51,8 @@ jobs:
         run: timeout 120 bash -c 'until (echo > /dev/tcp/localhost/1433) 2>/dev/null; do sleep 2; done; sleep 10'
       - name: Install the tool from its package and use it
         run: |
-          dotnet pack src/Tools/SyncFramework.Dashboard/SyncFramework.Dashboard.csproj -c Release -o /tmp/tool -v quiet
+          # Everything that a release packs.
+          dotnet pack src/SynFrameworkEfCore.slnf -c Release -o /tmp/tool -v quiet
           ls -la /tmp/tool
           mkdir /tmp/run && cd /tmp/run
           dotnet tool install SyncFramework.Server --tool-path /tmp/bin --source /tmp/tool

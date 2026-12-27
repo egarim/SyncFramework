@@ -1,0 +1,31 @@
+name: Publish to NuGet
+
+# Started by hand, because a published version cannot be taken back. Sends the packages of a GitHub release, exactly as they are there.
+# Needs the repository secret NUGET_API_KEY.
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: The release, for example v4.0.0
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 10.0.x
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+          NUGET_API_KEY: ${{ secrets.NUGET_API_KEY }}
+          TAG: ${{ inputs.tag }}
+        run: |
+          test -n "$NUGET_API_KEY" || { echo "Add the repository secret NUGET_API_KEY first."; exit 1; }
+          gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --pattern '*.nupkg' --dir packages
+          dotnet nuget push 'packages/*.nupkg' --source https://api.nuget.org/v3/index.json --api-key "$NUGET_API_KEY" --skip-duplicate
