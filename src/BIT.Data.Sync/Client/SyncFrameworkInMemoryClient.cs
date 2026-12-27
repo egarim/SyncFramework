@@ -14,7 +14,7 @@ namespace BIT.Data.Sync.Client
     /// out, as serialization over HTTP would: the server re-indexes the deltas it saves, and without the copy it would
     /// renumber the client's own stored deltas under it.
     /// </summary>
-    public class SyncFrameworkInMemoryClient : ISyncFrameworkClient
+    public class SyncFrameworkInMemoryClient : ISyncFrameworkClient, ISyncSnapshotClient
     {
         private readonly ISyncFrameworkServer _server;
 
@@ -32,13 +32,32 @@ namespace BIT.Data.Sync.Client
         /// </summary>
         public SyncDevice Device { get; set; }
 
+        /// <summary>The version of the app's schema, which the server compares with its policy.</summary>
+        public string SchemaVersion { get; set; }
+
+        /// <summary>The clock of the device.</summary>
+        public Func<DateTime> UtcNow { get; set; } = () => DateTime.UtcNow;
+
+        /// <inheritdoc/>
+        public Task<SnapshotOperationResponse> GetSnapshotAsync(string identity, CancellationToken cancellationToken) => _server.GetSnapshotAsync(ServerNodeId, identity, cancellationToken);
+
+        /// <inheritdoc/>
+        public async Task DownloadSnapshotAsync(string identity, string snapshotId, long from, System.IO.Stream destination, CancellationToken cancellationToken)
+        {
+            using var file = await _server.OpenSnapshotAsync(ServerNodeId, snapshotId, cancellationToken).ConfigureAwait(false) ?? throw new System.IO.FileNotFoundException("The server does not have this snapshot any more.");
+            file.Position = from;
+            await file.CopyToAsync(destination, 81920, cancellationToken).ConfigureAwait(false);
+        }
+
+        private SyncClientInfo ClientInfo() => new SyncClientInfo { SchemaVersion = SchemaVersion, SentUtc = UtcNow() };
+
         public async Task<PushOperationResponse> PushAsync(IEnumerable<IDelta> Deltas, CancellationToken cancellationToken)
         {
             var response = new PushOperationResponse { ServerNodeId = ServerNodeId };
             try
             {
                 var copies = Deltas.Select(d => (IDelta)new Delta(d)).ToList();
-                response = await _server.PushAsync(ServerNodeId, copies, Device, cancellationToken).ConfigureAwait(false);
+                response = await _server.PushAsync(ServerNodeId, copies, Device, cancellationToken, ClientInfo()).ConfigureAwait(false);
             }
             catch (OperationCanceledException)
             {
@@ -57,12 +76,7 @@ namespace BIT.Data.Sync.Client
             var response = new FetchOperationResponse { ServerNodeId = ServerNodeId, ClientNodeId = identity };
             try
             {
-                startIndex ??= "";
-                var deltas = string.IsNullOrEmpty(identity)
-                    ? await _server.GetDeltasAsync(ServerNodeId, startIndex, cancellationToken).ConfigureAwait(false)
-                    : await _server.GetDeltasFromOtherNodes(ServerNodeId, startIndex, identity, cancellationToken).ConfigureAwait(false);
-                response.Deltas.AddRange(deltas.Select(d => new Delta(d)));
-                response.Success = true;
+                response = await _server.FetchAsync(ServerNodeId, startIndex, identity, cancellationToken, ClientInfo()).ConfigureAwait(false);
             }
             catch (OperationCanceledException)
             {

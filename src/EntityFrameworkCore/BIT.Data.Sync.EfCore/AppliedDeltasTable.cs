@@ -67,6 +67,15 @@ namespace BIT.Data.Sync.EfCore
             return Convert.ToInt64(command.ExecuteScalar()) > 0;
         }
 
+        /// <summary>The id of the line that says from which index on a snapshot continues.</summary>
+        public const string SnapshotId = "(snapshot)";
+
+        public string FindSnapshotIndex(IDbConnection connection, IDbTransaction transaction)
+        {
+            using var command = Command(connection, transaction, $"SELECT {deltaIndex} FROM {table} WHERE {deltaId} = @id", ("@id", SnapshotId));
+            return command.ExecuteScalar() as string;
+        }
+
         public void Add(IDbConnection connection, IDbTransaction transaction, IDelta delta)
         {
             using var command = Command(connection, transaction, $"INSERT INTO {table} ({deltaId}, {deltaIndex}) VALUES (@id, @index)", ("@id", delta.DeltaId), ("@index", delta.Index));

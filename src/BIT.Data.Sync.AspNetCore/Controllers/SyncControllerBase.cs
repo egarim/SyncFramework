@@ -103,10 +103,14 @@ namespace BIT.Data.Sync.AspNetCore.Controllers
                         if (access.Status != SyncAccessStatus.Allowed)
                             return CreatePushResponse(Refused(pushOperationResponse, access));
                     }
-                    pushOperationResponse = await _SyncServer.PushAsync(NodeId, Deltas, access.Device, new CancellationToken());
+                    pushOperationResponse = await _SyncServer.PushAsync(NodeId, Deltas, access.Device, new CancellationToken(), GetClientInfo());
+                    if (pushOperationResponse.AccessDenied)
+                        Response.StatusCode = 403;
                     _logger.LogInformation(pushOperationResponse.Message);
                     foreach (var refused in pushOperationResponse.RefusedDeltas)
                         _logger.LogWarning("Delta {DeltaId} refused: {Reason}", refused.DeltaId, refused.Reason);
+                    foreach (var held in pushOperationResponse.HeldDeltas)
+                        _logger.LogWarning("Delta {DeltaId} waits for a decision: {Reason}", held.DeltaId, held.Reason);
                     Debug.WriteLine(pushOperationResponse.Message);
                 }
             }
@@ -140,6 +144,17 @@ namespace BIT.Data.Sync.AspNetCore.Controllers
 
 
         }
+        /// <summary>
+        /// Reads what the device tells about itself.
+        /// </summary>
+        protected virtual SyncClientInfo GetClientInfo()
+        {
+            var info = new SyncClientInfo { SchemaVersion = GetHeader(SyncFrameworkHttpClient.SchemaVersionHeader) };
+            if (DateTime.TryParse(GetHeader(SyncFrameworkHttpClient.SentHeader), System.Globalization.CultureInfo.InvariantCulture, System.Globalization.DateTimeStyles.AdjustToUniversal | System.Globalization.DateTimeStyles.AssumeUniversal, out var sent))
+                info.SentUtc = sent;
+            return info;
+        }
+
         private static T Refused<T>(T response, SyncAccessResult access) where T : SyncServerResponseBase
         {
             response.Success = false;
@@ -177,27 +192,9 @@ namespace BIT.Data.Sync.AspNetCore.Controllers
                 var Message = $"Fetch from node:{NodeId}{Environment.NewLine}Start delta index:{startIndex}{Environment.NewLine}Client identity:{identity}";
                 _logger.LogInformation(Message);
                 Debug.WriteLine(Message);
-                IEnumerable<IDelta> enumerable;
-
-                if (startIndex == null)
-                    startIndex = "";
-
-                if (string.IsNullOrEmpty(identity))
-                    enumerable = await _SyncServer.GetDeltasAsync(NodeId, startIndex, new CancellationToken());
-                else
-                    enumerable = await _SyncServer.GetDeltasFromOtherNodes(NodeId, startIndex, identity, new CancellationToken());
-
-                //List<Delta> toSerialize = new List<Delta>();
-                //foreach (IDelta delta in enumerable)
-                //{
-                //    toSerialize.Add(new Delta(delta));
-                //}
-                foreach (IDelta delta in enumerable)
-                {
-                    fetchOperationResponse.Deltas.Add(new Delta(delta));
-                }
-
-                fetchOperationResponse.Success = true;
+                fetchOperationResponse = await _SyncServer.FetchAsync(NodeId, startIndex, identity, HttpContext.RequestAborted, GetClientInfo());
+                if (fetchOperationResponse.AccessDenied)
+                    Response.StatusCode = 403;
                
             }
             catch (NodeNotFoundException argEx)
@@ -222,6 +219,38 @@ namespace BIT.Data.Sync.AspNetCore.Controllers
 
 
 
+        }
+
+        /// <summary>
+        /// Describes the newest snapshot of the node.
+        /// </summary>
+        [HttpGet("Snapshot")]
+        public virtual async Task<IActionResult> Snapshot(string identity)
+        {
+            string nodeId = GetHeader("NodeId");
+            var access = await AuthorizeAsync(SyncOperation.Fetch, nodeId, identity);
+            if (access.Status != SyncAccessStatus.Allowed)
+                return StatusCode(Response.StatusCode, Refused(new SnapshotOperationResponse(), access));
+            var response = await _SyncServer.GetSnapshotAsync(nodeId, identity, HttpContext.RequestAborted);
+            // Written here, because the names must not depend on the JSON settings of the application.
+            return new ContentResult { StatusCode = response.AccessDenied ? 403 : 200, ContentType = "application/json", Content = JsonSerializer.Serialize(response) };
+        }
+
+        /// <summary>
+        /// Sends the file of a snapshot, also a part of it.
+        /// </summary>
+        [HttpGet("SnapshotFile")]
+        public virtual async Task<IActionResult> SnapshotFile(string identity, string id)
+        {
+            string nodeId = GetHeader("NodeId");
+            var access = await AuthorizeAsync(SyncOperation.Fetch, nodeId, identity);
+            if (access.Status != SyncAccessStatus.Allowed)
+                return StatusCode(Response.StatusCode, access.Reason);
+            var offered = await _SyncServer.GetSnapshotAsync(nodeId, identity, HttpContext.RequestAborted);
+            if (offered.AccessDenied)
+                return StatusCode(403, offered.Message);
+            var file = await _SyncServer.OpenSnapshotAsync(nodeId, id, HttpContext.RequestAborted);
+            return file == null ? NotFound() : File(file, "application/octet-stream", enableRangeProcessing: true);
         }
 
         [HttpGet("HandShake")]

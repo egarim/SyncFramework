@@ -214,6 +214,58 @@ namespace BIT.Data.Sync.EfCore.Tests.OrderScenario
         }
 
         /// <summary>Makes the changes on a SQLite client, one delta each, and pulls them into the database under test.</summary>
+        [Test]
+        public async Task TheServerKeepsItsDocumentsInTheDeltaDatabase()
+        {
+            var options = Use(new DbContextOptionsBuilder<DeltaDbContext>(), engine, engine == "SQLite" ? world.ConnectionString("documents") : Environment.GetEnvironmentVariable($"{engine}SyncFrameworkTestDeltaCnx")).Options;
+            DeltaDbContext NewDeltaContext() => new DeltaDbContext(options);
+            using (var context = NewDeltaContext())
+                context.Database.EnsureDeleted();
+            // The deltas are there first, as on a server that is updated.
+            var deltas = new EfDeltaStore(NewDeltaContext, new EfSequenceService(new YearSequencePrefixStrategy(), NewDeltaContext));
+            for (int i = 0; i < 3; i++)
+                await deltas.SaveDeltasAsync(new[] { new Delta("Phone", new byte[] { 1 }) });
+
+            var documents = new EfSyncDocumentStore(NewDeltaContext);
+            string json = new string('ñ', 20000) + "\"'漢";
+            await documents.WriteAsync(new[] { new SyncDocument { Kind = "a", Key = "1", Json = "one" }, new SyncDocument { Kind = "a", Key = "2", Status = "x", Json = json }, new SyncDocument { Kind = "b", Key = "1", Status = "x", Json = "other" } }, default);
+            await documents.WriteAsync(new[] { new SyncDocument { Kind = "a", Key = "1", Status = "x", Json = "changed" }, new SyncDocument { Kind = "b", Key = "1" } }, default);
+            Assert.AreEqual(("changed", json, (string)null), (await documents.ReadAsync("a", "1", default), await documents.ReadAsync("a", "2", default), await documents.ReadAsync("b", "1", default)));
+            var again = new EfSyncDocumentStore(NewDeltaContext);
+            Assert.AreEqual(new[] { "1", "2" }, (await again.ListAsync("a", "x", 10, default)).Select(d => d.Key).ToArray(), "the last written first");
+            Assert.AreEqual(1, (await again.ListAsync("a", null, 1, default)).Count);
+
+            var all = (await deltas.GetDeltasAsync("")).ToList();
+            await deltas.PurgeUpToAsync(all[1].Index, default);
+            await deltas.SaveDeltasAsync(new[] { new Delta("Phone", new byte[] { 1 }) });
+            var left = (await deltas.GetDeltasAsync("")).ToList();
+            Assert.AreEqual(all[2].DeltaId, left[0].DeltaId);
+            Assert.Greater(string.CompareOrdinal(left[1].Index, all[2].Index), 0, "the numbers go on");
+        }
+
+        [Test]
+        public async Task AnUpsertWritesARowWhetherItExistsOrNot()
+        {
+            if (format == DeltaFormat.Sql)
+                Assert.Ignore("Only row changes have it.");
+            var id = Guid.NewGuid();
+            async Task UpsertAsync(string text, int number)
+            {
+                RowColumn[] columns =
+                {
+                    new RowColumn("Flag", true), new RowColumn("Small", (short)1), new RowColumn("Number", number), new RowColumn("OptionalNumber", null), new RowColumn("Big", 5L), new RowColumn("Money", 1.5m), new RowColumn("Ratio", 0.5),
+                    new RowColumn("Reference", null), new RowColumn("When", new DateTime(2026, 12, 27, 1, 2, 3, DateTimeKind.Utc)), new RowColumn("Kind", 1), new RowColumn("Text", text), new RowColumn("Data", null)
+                };
+                var payload = new DeltaPayload { Changes = { new RowChange { Table = "Samples", Operation = RowChangeOperation.Upsert, Keys = { new RowColumn("Id", id) }, Columns = columns.ToList() } } };
+                using var context = NewContext();
+                await context.DeltaProcessor.ProcessDeltasAsync(new[] { SerializationHelper.CreateDeltaCore("Server", payload) }, default);
+            }
+            await UpsertAsync("first", 1);
+            await UpsertAsync("second", 2);
+            using var result = NewContext();
+            Assert.AreEqual(("second", 2, SampleKind.Second, 1.5m), result.Samples.AsEnumerable().Select(s => (s.Text, s.Number, s.Kind, s.Money)).Single());
+        }
+
         private async Task<List<DeltaProblemEventArgs>> ApplyAsync(params Action<OrderAppDbContext>[] changes)
         {
             writer ??= NewServices("Writer", "SQLite", world.ConnectionString("writer-deltas"));
@@ -266,6 +318,12 @@ namespace BIT.Data.Sync.EfCore.Tests.OrderScenario
             if (format == DeltaFormat.RowChanges)
                 collection.AddRowChangeDeltas("1", acceptSqlDeltas: false);
             return collection.BuildServiceProvider();
+        }
+
+        private static DbContextOptionsBuilder<DeltaDbContext> Use(DbContextOptionsBuilder<DeltaDbContext> options, string engine, string connectionString)
+        {
+            Use((DbContextOptionsBuilder)options, engine, connectionString);
+            return options;
         }
 
         private static DbContextOptionsBuilder Use(DbContextOptionsBuilder options, string engine, string connectionString)

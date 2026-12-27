@@ -356,7 +356,7 @@ namespace BIT.Data.Sync.Tests.RowChangeTests
             Assert.That(ex.Message, Does.Contain("operation"));
         }
 
-        [TestCase("\"Upsert\"")]
+        [TestCase("\"Merge\"")]
         [TestCase("\"update\"")]
         [TestCase("\"1\"")]
         [TestCase("\"Insert, Update\"")]

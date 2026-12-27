@@ -1,6 +1,7 @@
 using BIT.Data.Sync.EfCore.Data;
 using BIT.Data.Sync.EventArgs;
 using BIT.Data.Sync.Imp;
+using BIT.Data.Sync.Server;
 using BIT.EfCore.Sync;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
@@ -33,7 +34,7 @@ namespace BIT.Data.Sync.EfCore.Tests.OrderScenario
         private OrderAppWorld world;
 
         [SetUp]
-        public void SetUp() => world = new OrderAppWorld(format);
+        public void SetUp() => world = new OrderAppWorld(format, coordination: format == DeltaFormat.RowChanges ? new SyncCoordinatorOptions() : null);
 
         [TearDown]
         public void TearDown() => world?.Dispose();
@@ -321,9 +322,10 @@ namespace BIT.Data.Sync.EfCore.Tests.OrderScenario
             Assert.AreEqual(1, after.Orders.Count(), "and it can be applied again");
         }
 
-        [Test, KnownIssue(62)]
+        [Test]
         public async Task TwoDevicesThatEditTheSameFieldOfflineEndEqual()
         {
+            NeedsRowChanges();
             var order = await world.Phones[0].TakeOrderAsync("Coffee");
             AssertNoErrors(await world.SyncEveryoneAsync());
 
@@ -346,8 +348,20 @@ namespace BIT.Data.Sync.EfCore.Tests.OrderScenario
         [TestCase(3)]
         public Task ARandomWeekWithLostRepliesEndsEqual(int seed) => RandomWeekAsync(seed, PushFault.ReplyLost, competingEdits: false);
 
-        [TestCase(1), KnownIssue(62)]
-        public Task ARandomWeekWithCompetingEditsEndsEqual(int seed) => RandomWeekAsync(seed, PushFault.RequestLost, competingEdits: true);
+        [TestCase(1)]
+        [TestCase(2)]
+        [TestCase(3)]
+        public Task ARandomWeekWithCompetingEditsEndsEqual(int seed)
+        {
+            NeedsRowChanges();
+            return RandomWeekAsync(seed, PushFault.RequestLost, competingEdits: true);
+        }
+
+        private void NeedsRowChanges()
+        {
+            if (format == DeltaFormat.Sql)
+                Assert.Ignore("Deltas with SQL text do not say which fields changed, so the server cannot find conflicts in them.");
+        }
 
         /// <summary>
         /// Devices take orders, edit them and connect at random, with one push in three failing. At the end everybody connects.

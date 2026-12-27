@@ -10,6 +10,11 @@ namespace BIT.Data.Sync
         /// <summary>An existing row was updated.</summary>
         Update = 1,
         /// <summary>An existing row was deleted.</summary>
-        Delete = 2
+        Delete = 2,
+
+        /// <summary>
+        /// Writes the whole row, whether it exists or not. Only the server sends it, to put a row of one device right.
+        /// </summary>
+        Upsert = 3
     }
 }

@@ -52,10 +52,24 @@ namespace BIT.Data.Sync.EfCore
                     RequirePrimaryKey(table, change);
                     command.CommandText = $"DELETE FROM {name} WHERE {string.Join(" AND ", change.Keys.Select(k => $"{Quote(k)} = {Bind(k)}"))}";
                     break;
+                case RowChangeOperation.Upsert:
+                    // Only the first half; CreateAll adds the update for a row that was there already.
+                    RequirePrimaryKey(table, change);
+                    var all = change.Keys.Concat(change.Columns).ToList();
+                    command.CommandText = $"INSERT INTO {name} ({string.Join(", ", all.Select(Quote))}) SELECT {string.Join(", ", all.Select(Bind))} WHERE NOT EXISTS (SELECT 1 FROM {name} WHERE {string.Join(" AND ", change.Keys.Select(k => $"{Quote(k)} = {Bind(k)}"))})";
+                    break;
                 default:
                     throw new InvalidOperationException($"'{change.Operation}' is not a row change operation.");
             }
             return command;
+        }
+
+        /// <summary>The commands of a change: one, or two for an upsert.</summary>
+        public IEnumerable<DbCommand> CreateAll(DbConnection connection, RowChange change)
+        {
+            yield return Create(connection, change);
+            if (change.Operation == RowChangeOperation.Upsert && change.Columns.Count > 0)
+                yield return Create(connection, new RowChange { Table = change.Table, Operation = RowChangeOperation.Update, Keys = change.Keys, Columns = change.Columns });
         }
 
         // "schema.table" or "table". Databases name their default schema differently (dbo, public, none), so without an exact

@@ -208,9 +208,13 @@ namespace BIT.Data.Sync.EfCore
             bool callerOwnsTransaction = callerTransaction != null || System.Transactions.Transaction.Current != null;
             var appliedDeltas = GetAppliedDeltasTable(connection, callerTransaction, callerOwnsTransaction);
 
+            // A database that started from a snapshot has everything up to its index.
+            string snapshotIndex = appliedDeltas?.FindSnapshotIndex(connection, callerTransaction);
             foreach (IDelta delta in deltas)
             {
                 cancellationToken.ThrowIfCancellationRequested();
+                if (snapshotIndex != null && delta.Index != null && string.CompareOrdinal(delta.Index, snapshotIndex) <= 0)
+                    continue;
                 var processingDeltaEventArgs = new ProcessingDeltaEventArgs(delta);
 
                 // Raise the event
@@ -279,7 +283,10 @@ namespace BIT.Data.Sync.EfCore
                     throw new InvalidOperationException("Row changes can only be applied by a processor that was created with a DbContext, because its model says which tables and columns exist.");
                 rowChangeCommands ??= new ModelRowChangeCommands(_dBContext);
                 foreach (var change in payload.Changes)
-                    yield return rowChangeCommands.Create((DbConnection)connection, change);
+                {
+                    foreach (var command in rowChangeCommands.CreateAll((DbConnection)connection, change))
+                        yield return command;
+                }
                 yield break;
             }
 
