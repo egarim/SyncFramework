@@ -2,6 +2,7 @@
 using BIT.Data.Sync.EventArgs;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Infrastructure;
+using Microsoft.EntityFrameworkCore.Storage;
 using Microsoft.EntityFrameworkCore.Update;
 
 using System;
@@ -124,71 +125,180 @@ namespace BIT.Data.Sync.EfCore
             // Return the connection.
             return connection;
         }
+        private bool appliedTableReady;
+
+        /// <summary>
+        /// True (the default) to remember the applied deltas in the table BitSyncAppliedDeltas of the data database, created when
+        /// it is missing, so an interrupted pull continues without applying a delta twice. Turn it off when the database user may
+        /// not create tables.
+        /// </summary>
+        public bool TrackAppliedDeltas { get; set; } = true;
+
+        /// <summary>
+        /// Applies the deltas in order, each in a transaction of its own: a delta is applied completely or not at all.
+        /// Inside a transaction opened by the caller everything belongs to that transaction instead.
+        /// </summary>
+        /// <exception cref="DeltaProcessingException">A delta could not be applied; the deltas before it were.</exception>
         public override async Task ProcessDeltasAsync(IEnumerable<IDelta> Deltas, CancellationToken cancellationToken)
         {
-            
-            IDbConnection dbConnection;
-            if (this._dBContext == null)
+            if (_dBContext == null)
             {
-                dbConnection = this.GetConnection(this.connectionString);
+                using IDbConnection ownConnection = GetConnection(connectionString);
+                ownConnection.Open();
+                await ProcessDeltasAsync(ownConnection, null, Deltas, cancellationToken).ConfigureAwait(false);
+                return;
             }
-            else
-            {
-                dbConnection = this._dBContext.Database.GetDbConnection();
-                var ServiceProvider = this._dBContext as IInfrastructure<IServiceProvider>;
-                var IUpdateSqlGenerator = ServiceProvider.GetService<IUpdateSqlGenerator>();
-                var UpdaterAliasService = ServiceProvider.GetService<IUpdaterAliasService>() as IUpdaterAliasService;
-                this.CurrentDbEngine = UpdaterAliasService.GetAlias(IUpdateSqlGenerator.GetType().FullName);
-            }
-            Debug.WriteLine($"CurrentDbEngine:{CurrentDbEngine}");
-            foreach (IDelta delta in Deltas)
-            {
 
+            var serviceProvider = _dBContext as IInfrastructure<IServiceProvider>;
+            var updateSqlGenerator = serviceProvider.GetService<IUpdateSqlGenerator>();
+            var updaterAliasService = serviceProvider.GetService<IUpdaterAliasService>() as IUpdaterAliasService;
+            this.CurrentDbEngine = updaterAliasService.GetAlias(updateSqlGenerator.GetType().FullName);
+            Debug.WriteLine($"CurrentDbEngine:{CurrentDbEngine}");
+
+            await _dBContext.Database.OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
+            try
+            {
+                await ProcessDeltasAsync(_dBContext.Database.GetDbConnection(), _dBContext.Database.CurrentTransaction?.GetDbTransaction(), Deltas, cancellationToken).ConfigureAwait(false);
+            }
+            finally
+            {
+                await _dBContext.Database.CloseConnectionAsync().ConfigureAwait(false);
+            }
+        }
+
+        private async Task ProcessDeltasAsync(IDbConnection connection, IDbTransaction callerTransaction, IEnumerable<IDelta> deltas, CancellationToken cancellationToken)
+        {
+            bool callerOwnsTransaction = callerTransaction != null || System.Transactions.Transaction.Current != null;
+            var appliedDeltas = GetAppliedDeltasTable(connection, callerTransaction, callerOwnsTransaction);
+
+            foreach (IDelta delta in deltas)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
                 var processingDeltaEventArgs = new ProcessingDeltaEventArgs(delta);
 
                 // Raise the event
                 OnProcessingDelta(processingDeltaEventArgs);
-              
-              
+
                 // Check if the event handling should be canceled
                 if (processingDeltaEventArgs.CustomHandled)
                 {
-                   
-                    ProcessedDeltaEventArgs args = new ProcessedDeltaEventArgs(delta, processingDeltaEventArgs.CustomHandled);
-                    OnProcessedDelta(args);
+                    OnProcessedDelta(new ProcessedDeltaEventArgs(delta, true));
                     continue;
                 }
 
-                List<ModificationCommandData> ModificationsData = this.GetDeltaOperations<List<ModificationCommandData>>(delta);
-                if (System.Diagnostics.Debugger.IsAttached)
-                {
-                    WriteModificationsDataToDebugConsole(ModificationsData);
-                }
-                foreach (ModificationCommandData modificationCommandData in ModificationsData)
-                {
+                bool track = appliedDeltas != null && !string.IsNullOrEmpty(delta.DeltaId);
+                if (track && appliedDeltas.Contains(connection, callerTransaction, delta))
+                    continue;
 
-                    IDbCommand dbCommand = CreateDbCommand(CurrentDbEngine, delta, dbConnection, modificationCommandData);
-
-                    if (dbConnection.State != ConnectionState.Open)
+                using (var ownTransaction = callerOwnsTransaction ? null : connection.BeginTransaction())
+                {
+                    string currentCommand = null;
+                    try
                     {
-                        dbConnection.Open();
+                        var transaction = ownTransaction ?? callerTransaction;
+                        if (track)
+                            appliedDeltas.Add(connection, transaction, delta);
+
+                        List<ModificationCommandData> modificationsData = this.GetDeltaOperations<List<ModificationCommandData>>(delta);
+                        if (System.Diagnostics.Debugger.IsAttached)
+                        {
+                            WriteModificationsDataToDebugConsole(modificationsData);
+                        }
+                        foreach (ModificationCommandData modificationCommandData in modificationsData)
+                        {
+                            using IDbCommand dbCommand = CreateDbCommand(CurrentDbEngine, delta, connection, modificationCommandData);
+                            dbCommand.Transaction = transaction;
+                            currentCommand = dbCommand.CommandText;
+                            Debug.WriteLine($"Command:{currentCommand}--{delta.Identity}");
+                            if (await ExecuteAsync(dbCommand, cancellationToken).ConfigureAwait(false) != 0)
+                                continue;
+
+                            var notFound = new DeltaProblemEventArgs(delta, DeltaProblemReason.RowNotFound, currentCommand, null, DeltaProblemAction.Continue);
+                            OnDeltaProblem(notFound);
+                            if (notFound.Action == DeltaProblemAction.Stop)
+                                throw new DeltaProcessingException(delta, $"no row matches the command: {currentCommand}");
+                        }
+                        ownTransaction?.Commit();
                     }
-
-                    Debug.WriteLine($"Command:{dbCommand.CommandText}--{delta.Identity}");
-                    var dbCommandAsync = dbCommand as DbCommand;
-                    if (dbCommandAsync != null)
-                        await dbCommandAsync.ExecuteNonQueryAsync().ConfigureAwait(false);
-                    else
-                        dbCommand.ExecuteNonQuery();
-
-
-                    ProcessedDeltaEventArgs args = new ProcessedDeltaEventArgs(delta, processingDeltaEventArgs.CustomHandled);
-                    OnProcessedDelta(args);
+                    catch (Exception ex) when (!(ex is OperationCanceledException) && !(ex is DeltaProcessingException))
+                    {
+                        TryRollback(ownTransaction);
+                        var error = new DeltaProblemEventArgs(delta, DeltaProblemReason.Error, currentCommand, ex, DeltaProblemAction.Stop);
+                        OnDeltaProblem(error);
+                        // The caller's transaction may be unusable now, so only the caller can go on from here.
+                        if (error.Action == DeltaProblemAction.Stop || callerOwnsTransaction)
+                            throw new DeltaProcessingException(delta, ex.Message, ex);
+                        continue;
+                    }
                 }
+                OnProcessedDelta(new ProcessedDeltaEventArgs(delta, false));
+            }
+        }
 
+        private AppliedDeltasTable GetAppliedDeltasTable(IDbConnection connection, IDbTransaction callerTransaction, bool callerOwnsTransaction)
+        {
+            var table = TrackAppliedDeltas ? AppliedDeltasTable.For(CurrentDbEngine) : null;
+            if (table == null || appliedTableReady)
+                return table;
+            // Creating the table here would commit the caller's transaction.
+            if (callerOwnsTransaction && table.CreateEndsTransaction)
+                return null;
+            table.Create(connection, callerTransaction);
+            // A rollback by the caller removes the table again, so look again next time.
+            appliedTableReady = !callerOwnsTransaction;
+            return table;
+        }
+
+        private static void TryRollback(IDbTransaction transaction)
+        {
+            try
+            {
+                transaction?.Rollback();
+            }
+            catch (Exception ex)
+            {
+                // The original error matters more; a broken connection rolls back on its own.
+                Debug.WriteLine($"Rollback failed: {ex.Message}");
+            }
+        }
+
+        /// <summary>
+        /// Runs a command and returns how many rows it changed, or -1 when that is not known or does not matter (inserts).
+        /// EF Core reports the rows of an update or delete in a way of its own per provider: one result row per changed row
+        /// (SQLite, SQL Server), a ROW_COUNT() value (MySQL) or the count of the command itself (PostgreSQL).
+        /// </summary>
+        private static async Task<long> ExecuteAsync(IDbCommand command, CancellationToken cancellationToken)
+        {
+            string text = command.CommandText.TrimStart();
+            bool changesRows = text.StartsWith("UPDATE ", StringComparison.OrdinalIgnoreCase) || text.StartsWith("DELETE ", StringComparison.OrdinalIgnoreCase);
+            if (!(command is DbCommand dbCommand))
+            {
+                int affected = command.ExecuteNonQuery();
+                return changesRows ? affected : -1;
+            }
+            if (!changesRows)
+            {
+                await dbCommand.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+                return -1;
             }
 
-
+            bool returnsCount = text.IndexOf("SELECT ROW_COUNT()", StringComparison.OrdinalIgnoreCase) >= 0;
+            bool hasResult = false;
+            long rows = 0;
+            DbDataReader reader = await dbCommand.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+            await using (reader.ConfigureAwait(false))
+            {
+                do
+                {
+                    if (reader.FieldCount == 0)
+                        continue;
+                    hasResult = true;
+                    while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
+                        rows += returnsCount ? Convert.ToInt64(reader.GetValue(0)) : 1;
+                }
+                while (await reader.NextResultAsync(cancellationToken).ConfigureAwait(false));
+            }
+            return hasResult ? rows : reader.RecordsAffected;
         }
 
         private static void WriteModificationsDataToDebugConsole(List<ModificationCommandData> ModificationsData)

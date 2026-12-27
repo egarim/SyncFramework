@@ -22,6 +22,20 @@ namespace BIT.Data.Sync
         public event EventHandler<ProcessedDeltaEventArgs> ProcessedDelta;
 
         /// <summary>
+        /// Occurs when part of a delta cannot be applied as it was written. The handler decides whether to stop or continue.
+        /// </summary>
+        public event EventHandler<DeltaProblemEventArgs> DeltaProblem;
+
+        /// <summary>
+        /// Raises the DeltaProblem event.
+        /// </summary>
+        /// <param name="e"></param>
+        protected virtual void OnDeltaProblem(DeltaProblemEventArgs e)
+        {
+            DeltaProblem?.Invoke(this, e);
+        }
+
+        /// <summary>
         /// Raises the ProcessingDelta event.
         /// </summary>
         /// <param name="e"></param>

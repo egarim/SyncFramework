@@ -1,7 +1,9 @@
 using BIT.Data.Sync.EfCore.Data;
+using BIT.Data.Sync.EventArgs;
 using BIT.Data.Sync.Imp;
 using BIT.EfCore.Sync;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.DependencyInjection;
 using NUnit.Framework;
 using System;
 using System.Collections.Generic;
@@ -122,7 +124,7 @@ namespace BIT.Data.Sync.EfCore.Tests.OrderScenario
             Assert.AreEqual(onPhone.Orders.Count(), onOffice.Orders.Count(), "an order that is on the phone also reaches the office");
         }
 
-        [Test, KnownIssue(46)]
+        [Test]
         public async Task AnOrderIsAppliedCompletelyOrNotAtAll()
         {
             var order = await world.Phones[0].TakeOrderAsync("Coffee", "Sugar", "Milk");
@@ -136,7 +138,7 @@ namespace BIT.Data.Sync.EfCore.Tests.OrderScenario
             Assert.AreEqual(office.Orders.Any() ? 3 : 0, lines, "lines of the order after the interruption");
         }
 
-        [Test, KnownIssue(46)]
+        [Test]
         public async Task APullContinuesAfterAnInterruption()
         {
             await world.Phones[0].ChangeAsync(c => c.Add(new Customer { Name = "Ana", Phone = "1" }));
@@ -205,7 +207,7 @@ namespace BIT.Data.Sync.EfCore.Tests.OrderScenario
             Assert.AreEqual(2, office.Orders.Count(), "orders at the office after both pushes finished");
         }
 
-        [Test, KnownIssue(48)]
+        [Test]
         public async Task AnErrorWhileApplyingNamesTheDelta()
         {
             var id = Guid.NewGuid();
@@ -217,6 +219,67 @@ namespace BIT.Data.Sync.EfCore.Tests.OrderScenario
             var errors = await world.Office.TryAsync(world.Office.PullAsync);
 
             StringAssert.Contains(delta.DeltaId, string.Join(Environment.NewLine, errors));
+        }
+
+        [Test]
+        public async Task AnUpdateToADeletedRowIsReported()
+        {
+            var order = await world.Phones[0].TakeOrderAsync("Coffee");
+            AssertNoErrors(await world.SyncEveryoneAsync());
+            await world.Office.ChangeAsync(c => c.Remove(c.Orders.Include(o => o.Lines).Single()));
+            await world.Phones[0].SetStatusAsync(order.Id, "Delivered");
+            Assert.IsNull(await world.Phones[0].PushAsync());
+
+            using var office = world.Office.NewContext();
+            var problems = new List<DeltaProblemEventArgs>();
+            ((DeltaProcessorBase)office.DeltaProcessor).DeltaProblem += (_, e) => problems.Add(e);
+            Assert.IsTrue((await office.PullAsync()).Success, "by default the pull goes on");
+
+            Assert.AreEqual(1, problems.Count);
+            Assert.AreEqual(DeltaProblemReason.RowNotFound, problems[0].Reason);
+            Assert.AreEqual("Phone1", problems[0].Delta.Identity);
+            StringAssert.Contains("Orders", problems[0].Command);
+        }
+
+        [Test]
+        public async Task TheApplicationCanGoOnAfterADeltaThatFails()
+        {
+            var id = Guid.NewGuid();
+            await world.Office.ChangeAsync(c => c.Add(new Customer { Id = id, Name = "Ana", Phone = "2" }));
+            await world.Phones[0].ChangeAsync(c => c.Add(new Customer { Id = id, Name = "Ana", Phone = "1" }));
+            await world.Phones[0].TakeOrderAsync("Coffee");
+            Assert.IsNull(await world.Phones[0].PushAsync());
+
+            using (var office = world.Office.NewContext())
+            {
+                ((DeltaProcessorBase)office.DeltaProcessor).DeltaProblem += (_, e) => e.Action = DeltaProblemAction.Continue;
+                Assert.IsTrue((await office.PullAsync()).Success);
+            }
+
+            using var after = world.Office.NewContext();
+            Assert.AreEqual("2", after.Customers.Single().Phone, "nothing of the failed delta was kept");
+            Assert.AreEqual(1, after.Orders.Count(), "the delta after it was applied");
+        }
+
+        [Test]
+        public async Task APullInsideATransactionOfTheApplicationIsRolledBackWithIt()
+        {
+            await world.Phones[0].TakeOrderAsync("Coffee");
+            Assert.IsNull(await world.Phones[0].PushAsync());
+            var deltas = (await world.ServerStore.GetDeltasAsync("")).ToList();
+
+            using (var office = world.Office.NewContext())
+            using (var transaction = office.Database.BeginTransaction())
+            {
+                await office.DeltaProcessor.ProcessDeltasAsync(deltas, default);
+                Assert.AreEqual(1, office.Orders.Count(), "applied inside the transaction");
+                transaction.Rollback();
+            }
+
+            using var after = world.Office.NewContext();
+            Assert.AreEqual(0, after.Orders.Count(), "rolled back with it");
+            await after.DeltaProcessor.ProcessDeltasAsync(deltas, default);
+            Assert.AreEqual(1, after.Orders.Count(), "and it can be applied again");
         }
 
         [Test, KnownIssue(62)]

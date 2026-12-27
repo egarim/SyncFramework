@@ -29,7 +29,8 @@ namespace Microsoft.Extensions.DependencyInjection
                 await instance.DeltaStore.SetLastProcessedDeltaAsync(index, instance.Identity, cancellationToken).ConfigureAwait(false);
                 Response.Message= $"Received {Response.Deltas.Count()} deltas";
             }
-            if(!Response.Deltas.Any())
+            // A failed fetch keeps its own message.
+            if (Response.Success && !Response.Deltas.Any())
             {
                 Response.Message = "Nothing to receive";
             }
