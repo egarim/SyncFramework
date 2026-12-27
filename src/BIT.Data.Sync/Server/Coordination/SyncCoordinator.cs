@@ -399,10 +399,22 @@ namespace BIT.Data.Sync.Server
 
                 var deltas = (await store.GetDeltasFromOtherClients(startIndex, identity, cancellationToken).ConfigureAwait(false)).Select(d => new Delta(d)).ToList();
                 var repairs = await ReadRepairsAsync(identity, startIndex, cancellationToken).ConfigureAwait(false);
-                if (repairs.Count > 0)
+                string last = deltas.Select(d => d.Index).Append(node.Index).Max(StringComparer.Ordinal);
+                // A device that changed something while it did not have these deltas cannot replay them: an order can point for a
+                // moment to a customer that the device deleted. It gets the rows as they are now, which is where a replay ends.
+                bool diverged = repairs.Count > 0 || (deltas.Count > 0 && await store.GetDeltaCountAsync(startIndex, identity, cancellationToken).ConfigureAwait(false) > 0);
+                if (diverged)
                 {
-                    string last = deltas.Select(d => d.Index).Append(node.Index).Max(StringComparer.Ordinal);
-                    await AddRepairsAsync(repairs, deltas, identity, last, work.Rows, cancellationToken).ConfigureAwait(false);
+                    var touched = new Dictionary<string, RowChange>();
+                    foreach (var row in repairs.SelectMany(r => r.Rows))
+                        await TouchAsync(row.Row, false, touched, work.Rows, cancellationToken).ConfigureAwait(false);
+                    if (!node.UnknownHistory)
+                    {
+                        foreach (var change in deltas.SelectMany(d => TryReadPayload(d, out var payload) ? payload.Changes : new List<RowChange>()))
+                            await TouchAsync(change, change.Operation == RowChangeOperation.Delete, touched, work.Rows, cancellationToken).ConfigureAwait(false);
+                        deltas.Clear();
+                    }
+                    deltas.AddRange(await CreateCurrentRowsAsync(touched, identity, last, work.Rows, cancellationToken).ConfigureAwait(false));
                 }
                 response.Deltas.AddRange(deltas);
                 response.Success = true;
@@ -421,46 +433,71 @@ namespace BIT.Data.Sync.Server
             }
         }
 
-        // First what stands in the way of the other changes: a row that the device deleted although others use it, or a new row that
-        // was not taken. Last the server's version of every row in question, because the older changes of others run over it.
-        private async Task AddRepairsAsync(List<Repair> repairs, List<Delta> deltas, string identity, string index, RowSet rows, CancellationToken cancellationToken)
+        // With a deleted row also those that its database deleted or changed with it.
+        private async Task TouchAsync(RowChange change, bool deleted, Dictionary<string, RowChange> touched, RowSet rows, CancellationToken cancellationToken)
         {
-            var before = new List<RowChange>();
-            var after = new List<RowChange>();
-            foreach (var row in repairs.SelectMany(r => r.Rows).GroupBy(r => RowValues.RowId(r.Table, r.Keys)))
+            string id = RowValues.RowId(change.Table, change.Keys);
+            touched.TryAdd(id, change);
+            if (!deleted)
+                return;
+            foreach (var (dependentId, dependent) in await rows.GetUsersAsync(id, cancellationToken).ConfigureAwait(false))
+                if (!touched.ContainsKey(dependentId))
+                    await TouchAsync(dependent.Row, true, touched, rows, cancellationToken).ConfigureAwait(false);
+        }
+
+        /// <summary>Deltas that give rows the version of the server, in an order that no foreign key objects to.</summary>
+        private async Task<List<Delta>> CreateCurrentRowsAsync(Dictionary<string, RowChange> touched, string identity, string index, RowSet rows, CancellationToken cancellationToken)
+        {
+            var ordered = new List<(string Id, RowChange Row, RowState State)>();
+            var visited = new HashSet<string>();
+            // Every row after those that it points to.
+            async Task VisitAsync(string id, RowChange row)
             {
-                var first = row.First();
-                var state = await rows.GetAsync(row.Key, cancellationToken).ConfigureAwait(false);
-                var delete = new RowChange { Table = first.Table, Operation = RowChangeOperation.Delete, Keys = first.Keys };
-                var write = state?.Exists != true ? null : new RowChange
+                if (!visited.Add(id))
+                    return;
+                var state = await rows.GetAsync(id, cancellationToken).ConfigureAwait(false);
+                if (state != null)
                 {
-                    Table = state.Row.Table, Operation = state.Partial ? RowChangeOperation.Update : RowChangeOperation.Upsert, Keys = state.Row.Keys, Columns = state.Row.Columns
-                };
-                if (row.Any(r => r.NewRow))
-                    before.Add(delete);
-                else if (row.Any(r => r.Deleted) && write != null)
-                    before.Add(write);
-                if (write != null)
-                {
-                    if (write.Operation == RowChangeOperation.Upsert || write.Columns.Count > 0)
-                        after.Add(write);
+                    foreach (var reference in references.From(row.Table))
+                        if (reference.PrincipalIdOf(state.Column) is string principal && touched.TryGetValue(principal, out var principalRow))
+                            await VisitAsync(principal, principalRow).ConfigureAwait(false);
                 }
-                else if (state != null || !node.UnknownHistory || row.Any(r => r.NewRow))
-                    after.Add(delete);
+                ordered.Add((id, row, state));
             }
-            Delta Create(List<RowChange> changes, string name)
+            foreach (var pair in touched.OrderBy(t => references.Depth(t.Value.Table)))
+                await VisitAsync(pair.Key, pair.Value).ConfigureAwait(false);
+
+            var writes = new List<RowChange>();
+            foreach (var (_, _, state) in ordered.Where(o => o.State?.Exists == true))
             {
-                // Rows are deleted before the rows they point to, and written after them.
-                var ordered = changes.Where(c => c.Operation == RowChangeOperation.Delete).OrderByDescending(c => references.Depth(c.Table))
-                    .Concat(changes.Where(c => c.Operation != RowChangeOperation.Delete).OrderBy(c => references.Depth(c.Table))).ToList();
-                var payload = new DeltaPayload { Changes = ordered }.Serialize();
-                // The same content gets the same id, so a pull that is repeated after an interruption does not do it twice.
-                return new Delta(ServerIdentity, index, SerializationHelper.CompressCore(payload)) { DeltaId = $"{name}-{SyncJson.Hash(identity + index + Convert.ToBase64String(payload))}" };
+                if (!state.Partial)
+                    writes.Add(new RowChange { Table = state.Row.Table, Operation = RowChangeOperation.Upsert, Keys = state.Row.Keys, Columns = state.Row.Columns });
+                else if (state.Row.Columns.Count > 0)
+                    writes.Add(new RowChange { Table = state.Row.Table, Operation = RowChangeOperation.Update, Keys = state.Row.Keys, Columns = state.Row.Columns });
             }
-            if (before.Count > 0)
-                deltas.Insert(0, Create(before, "undo"));
-            if (after.Count > 0)
-                deltas.Add(Create(after, "refresh"));
+
+            // Rows go before the writes, so their unique values are free, unless a row that stays may still point to them there.
+            var first = new List<RowChange>();
+            var last = new List<RowChange>();
+            var later = new HashSet<string>();
+            foreach (var (id, row, state) in Enumerable.Reverse(ordered).Where(o => o.State?.Exists != true).OrderByDescending(o => references.Depth(o.Row.Table)))
+            {
+                if (state == null && node.UnknownHistory)
+                    continue;
+                var delete = new RowChange { Table = row.Table, Operation = RowChangeOperation.Delete, Keys = row.Keys };
+                bool used = (await rows.GetUsersAsync(id, cancellationToken).ConfigureAwait(false)).Any(u => u.Row.Exists || later.Contains(u.Id));
+                if (used)
+                    later.Add(id);
+                (used ? last : first).Add(delete);
+            }
+
+            var changes = first.Concat(writes).Concat(last).ToList();
+            return changes.DefaultIfEmpty().Chunk(500).Select(part =>
+            {
+                var payload = new DeltaPayload { Changes = part.Where(c => c != null).ToList() }.Serialize();
+                // The same content gets the same id, so a pull that is repeated after an interruption does not do it twice.
+                return new Delta(ServerIdentity, index, SerializationHelper.CompressCore(payload)) { DeltaId = "rows-" + SyncJson.Hash(identity + index + Convert.ToBase64String(payload)) };
+            }).ToList();
         }
 
         #endregion
@@ -510,14 +547,8 @@ namespace BIT.Data.Sync.Server
             [System.Text.Json.Serialization.JsonIgnore]
             public List<RowColumn> Keys => Row.Keys;
 
-            /// <summary>The device made the row and the server did not take it.</summary>
-            public bool NewRow { get; set; }
-
             /// <summary>The key of the new row belongs to a row of another device.</summary>
             public bool KeyTaken { get; set; }
-
-            /// <summary>The device deleted the row and the server did not.</summary>
-            public bool Deleted { get; set; }
         }
 
         private sealed class Journal

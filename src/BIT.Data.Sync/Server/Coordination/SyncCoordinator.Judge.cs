@@ -111,15 +111,14 @@ namespace BIT.Data.Sync.Server
                 bool taken = verdict.Accepted != null || verdict.Dropped;
                 if (verdict.Refresh || verdict.Waiting.Count > 0 || verdict.Settled.Count > 0)
                 {
-                    var repaired = new RepairRow(change)
-                    {
-                        NewRow = !taken && (change.Operation == RowChangeOperation.Insert || change.Operation == RowChangeOperation.Upsert),
-                        KeyTaken = verdict.Waiting.Any(w => w.Type == ConflictType.DuplicateKey),
-                        Deleted = !taken && change.Operation == RowChangeOperation.Delete
-                    };
-                    result.Repair.Rows.Add(repaired);
+                    var touched = new Dictionary<string, RowChange>();
+                    // A refused delete also took other rows with it on the device.
+                    await TouchAsync(change, !taken && change.Operation == RowChangeOperation.Delete, touched, work.Rows, cancellationToken).ConfigureAwait(false);
+                    var repaired = touched.Values.Select(r => new RepairRow(r)).ToList();
+                    repaired[0].KeyTaken = verdict.Waiting.Any(w => w.Type == ConflictType.DuplicateKey);
+                    result.Repair.Rows.AddRange(repaired);
                     // The next changes of the same delta can belong to this row.
-                    context.Unseen.Add(repaired);
+                    context.Unseen.AddRange(repaired);
                 }
             }
             // A delta of which a part was taken is not a refused one.
@@ -271,9 +270,6 @@ namespace BIT.Data.Sync.Server
             {
                 var current = row?.Column(column.Name);
                 var mark = row?.Mark(column.Name);
-                if (mark != null && mark.Writer != context.Identity && context.LastSeen != null && IsAfter(mark.Index, context.LastSeen))
-                    // The device will still get that older change, which would undo its own.
-                    verdict.Refresh = true;
                 if (missing.Any(m => m.Reference.Columns.Contains(column.Name, StringComparer.OrdinalIgnoreCase)))
                     continue;
                 bool conflict = false;
@@ -302,7 +298,7 @@ namespace BIT.Data.Sync.Server
                     settled[key] = fields = new List<string>();
                 fields.Add(column.Name);
             }
-            verdict.Refresh |= context.Unseen.Any(r => RowValues.RowId(r.Table, r.Keys) == id);
+            verdict.Refresh = MayBeOverwritten(id, row, context);
             foreach (var (_, reason) in missing.Take(1))
             {
                 var names = missing.SelectMany(m => m.Reference.Columns).ToList();
@@ -381,9 +377,15 @@ namespace BIT.Data.Sync.Server
                     return verdict;
                 }
             }
+            verdict.Refresh = MayBeOverwritten(id, row, context);
             verdict.Accepted = change;
             return verdict;
         }
+
+        // The device got this row from the server after it made the change, or still will, and that undoes its own change.
+        private static bool MayBeOverwritten(string id, RowState row, JudgeContext context)
+            => (row != null && context.LastSeen != null && row.Marks.Values.Any(m => m.Writer != context.Identity && IsAfter(m.Index, context.LastSeen)))
+                || context.Unseen.Any(r => RowValues.RowId(r.Table, r.Keys) == id);
 
         private static bool ChangedByOthers(FieldMark mark, JudgeContext context)
             => mark != null && context.LastSeen != null && mark.ChangedBy != context.Identity && IsAfter(mark.ChangedIndex, context.LastSeen);

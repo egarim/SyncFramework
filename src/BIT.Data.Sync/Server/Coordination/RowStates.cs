@@ -123,16 +123,25 @@ namespace BIT.Data.Sync.Server
         /// <summary>The rows that point to a row through a reference: those that exist, or those that one delta deleted.</summary>
         public async Task<List<(string Id, RowState Row)>> GetDependentsAsync(TableReference reference, string principalId, CancellationToken cancellationToken, string deletedAt = null)
         {
+            var result = new List<(string, RowState)>();
+            foreach (var (id, row) in await GetUsersAsync(principalId, cancellationToken).ConfigureAwait(false))
+            {
+                if ((deletedAt == null ? row.Exists : !row.Exists && row.Index == deletedAt) && RowValues.SameTable(row.Row.Table, reference.Table) && reference.PrincipalIdOf(row.Column) == principalId)
+                    result.Add((id, row));
+            }
+            return result;
+        }
+
+        /// <summary>Every row that points to a row, or did.</summary>
+        public async Task<List<(string Id, RowState Row)>> GetUsersAsync(string principalId, CancellationToken cancellationToken)
+        {
             var ids = new HashSet<string>((await documents.ListAsync(SyncCoordinator.UseKind, principalId, int.MaxValue, cancellationToken).ConfigureAwait(false)).Select(d => d.Json));
             if (uses.TryGetValue(principalId, out var added))
                 ids.UnionWith(added);
             var result = new List<(string, RowState)>();
             foreach (var id in ids)
-            {
-                var row = await GetAsync(id, cancellationToken).ConfigureAwait(false);
-                if (row != null && (deletedAt == null ? row.Exists : !row.Exists && row.Index == deletedAt) && RowValues.SameTable(row.Row.Table, reference.Table) && reference.PrincipalIdOf(row.Column) == principalId)
+                if (await GetAsync(id, cancellationToken).ConfigureAwait(false) is RowState row)
                     result.Add((id, row));
-            }
             return result;
         }
 
