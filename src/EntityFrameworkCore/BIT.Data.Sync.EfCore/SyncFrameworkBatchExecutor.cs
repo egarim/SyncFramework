@@ -41,8 +41,9 @@ namespace BIT.Data.Sync.EfCore
         {
             if (!IsDeltaTrackingEnabled)
                 return base.Execute(commandBatches, connection);
-            if (IsRowChangeCaptureEnabled)
+            if (IsRowChangeCaptureEnabled || WritesRowChanges)
                 EnsureRowChangesCanBeCaptured();
+            var lastSeenIndexes = Task.Run(() => GetLastSeenIndexesAsync(default)).GetAwaiter().GetResult();
 
             int affectedRows;
             connection.Open();
@@ -53,7 +54,7 @@ namespace BIT.Data.Sync.EfCore
                 if (outbox == null)
                 {
                     affectedRows = base.Execute(commandBatches, connection);
-                    var deltas = CreateDeltas(commandBatches, affectedRows);
+                    var deltas = CreateDeltas(commandBatches, affectedRows, lastSeenIndexes);
                     // Run on the thread pool so blocking here can't deadlock a caller with a SynchronizationContext (UI threads).
                     Task.Run(() => SaveToStoresAsync(deltas)).GetAwaiter().GetResult();
                     return affectedRows;
@@ -62,7 +63,7 @@ namespace BIT.Data.Sync.EfCore
                 using (var transaction = NeedsTransaction(callerTransaction) ? connection.BeginTransaction() : null)
                 {
                     affectedRows = base.Execute(commandBatches, connection);
-                    AddToOutbox(outbox, connection, CreateDeltas(commandBatches, affectedRows));
+                    AddToOutbox(outbox, connection, CreateDeltas(commandBatches, affectedRows, lastSeenIndexes));
                     transaction?.Commit();
                 }
                 if (!callerTransaction)
@@ -79,7 +80,7 @@ namespace BIT.Data.Sync.EfCore
         // written to a table of the data database, in the transaction of the change, and then moved to its delta store.
         private DeltaOutboxTable GetOutbox(IRelationalConnection connection, bool callerTransaction)
         {
-            var context = CurrentContext.Context as BIT.EfCore.Sync.SyncFrameworkDbContext;
+            var context = CurrentContext.Context as SyncFrameworkDbContext;
             var outbox = context?.UseDeltaOutbox == true ? DeltaOutboxTable.For(GetEngineAlias()) : null;
             if (outbox == null || outboxReady)
                 return outbox;
@@ -148,8 +149,9 @@ namespace BIT.Data.Sync.EfCore
             cancellationToken.ThrowIfCancellationRequested();
             if (!IsDeltaTrackingEnabled)
                 return await base.ExecuteAsync(commandBatches, connection, cancellationToken).ConfigureAwait(false);
-            if (IsRowChangeCaptureEnabled)
+            if (IsRowChangeCaptureEnabled || WritesRowChanges)
                 EnsureRowChangesCanBeCaptured();
+            var lastSeenIndexes = await GetLastSeenIndexesAsync(cancellationToken).ConfigureAwait(false);
 
             int affectedRows;
             await connection.OpenAsync(cancellationToken).ConfigureAwait(false);
@@ -160,7 +162,7 @@ namespace BIT.Data.Sync.EfCore
                 if (outbox == null)
                 {
                     affectedRows = await base.ExecuteAsync(commandBatches, connection, cancellationToken).ConfigureAwait(false);
-                    await SaveToStoresAsync(CreateDeltas(commandBatches, affectedRows), cancellationToken).ConfigureAwait(false);
+                    await SaveToStoresAsync(CreateDeltas(commandBatches, affectedRows, lastSeenIndexes), cancellationToken).ConfigureAwait(false);
                     return affectedRows;
                 }
 
@@ -168,7 +170,7 @@ namespace BIT.Data.Sync.EfCore
                 try
                 {
                     affectedRows = await base.ExecuteAsync(commandBatches, connection, cancellationToken).ConfigureAwait(false);
-                    AddToOutbox(outbox, connection, CreateDeltas(commandBatches, affectedRows));
+                    AddToOutbox(outbox, connection, CreateDeltas(commandBatches, affectedRows, lastSeenIndexes));
                     if (transaction != null)
                         await transaction.CommitAsync(cancellationToken).ConfigureAwait(false);
                 }
@@ -187,69 +189,97 @@ namespace BIT.Data.Sync.EfCore
             return affectedRows;
         }
 
-        private List<(DeltaRoute Route, IDelta Delta)> CreateDeltas(IEnumerable<ModificationCommandBatch> commandBatches, int AffectedRows)
+        private List<(DeltaRoute Route, IDelta Delta)> CreateDeltas(IEnumerable<ModificationCommandBatch> commandBatches, int AffectedRows, Dictionary<string, string> lastSeenIndexes)
         {
-            var EFSyncFrameworkService = this.CurrentContext.Context.GetService<IModificationCommandToCommandDataService>();
-            var CurrentUpdater = this.CurrentContext.Context.GetService<IUpdateSqlGenerator>();
-            var IUpdaterAliasService = this.CurrentContext.Context.GetService<IUpdaterAliasService>();
+            IReadOnlyList<DeltaRoute> routes = Routes;
+            DeltaRoute RouteOf(ModificationCommand command) => routes.FirstOrDefault(r => r.Handles(command.TableName, command.Schema));
+            // Commands of the default store have no route; the others are grouped by theirs, in order.
+            var byRoute = commandBatches.SelectMany(b => b.ModificationCommands).Cast<ModificationCommand>().GroupBy(RouteOf).ToList();
+            var deltas = new List<(DeltaRoute Route, IDelta Delta)>();
+            // Without routes there is one delta per SaveChanges on the default store, even when nothing changed.
+            var defaults = byRoute.FirstOrDefault(g => g.Key == null);
+            if (defaults != null || routes.Count == 0)
+                deltas.Add((null, CreateDelta(null, defaults?.ToList() ?? new List<ModificationCommand>(), AffectedRows, lastSeenIndexes)));
+            foreach (var routed in byRoute.Where(g => g.Key != null))
+                deltas.Add((routed.Key, CreateDelta(routed.Key, routed.ToList(), AffectedRows, lastSeenIndexes)));
+            return deltas;
+        }
 
-            var alias=IUpdaterAliasService.GetAlias(CurrentUpdater.GetType().FullName);
-            bool captureRowChanges = IsRowChangeCaptureEnabled;
-
-
-            List<ModificationCommandData> modifications = new List<ModificationCommandData>();
-            IReadOnlyList<DeltaRoute> routes = (this.CurrentContext.Context as IRoutedClientSyncDatabase)?.Routes ?? new List<DeltaRoute>();
-            Dictionary<DeltaRoute, List<ModificationCommandData>> routedModifications = new Dictionary<DeltaRoute, List<ModificationCommandData>>();
-            foreach (ModificationCommandBatch modificationCommandBatch in commandBatches)
+        private IDelta CreateDelta(DeltaRoute route, List<ModificationCommand> commands, int affectedRows, Dictionary<string, string> lastSeenIndexes)
+        {
+            object payload;
+            if (WritesRowChanges)
             {
-
-                foreach (ModificationCommand modificationCommandItem in modificationCommandBatch.ModificationCommands)
+                payload = new DeltaPayload
                 {
-                    ModificationCommand modificationCommand = modificationCommandItem;
-                    IEnumerable<EfSqlCommandData> commands = null;
+                    SchemaVersion = DeltaOptions.SchemaVersion,
+                    LastSeenIndex = lastSeenIndexes[route?.Name ?? ""],
+                    Changes = commands.Select(GetRowChangeWithOriginals).Where(c => c != null).ToList()
+                };
+            }
+            else
+            {
+                bool captureRowChanges = IsRowChangeCaptureEnabled;
+                string alias = GetEngineAlias();
+                payload = ToPayload(commands.Select(c => ToCommandData(c, affectedRows, alias, captureRowChanges)).ToList(), captureRowChanges);
+            }
+            return (route?.DeltaStore ?? DeltaStore).CreateDelta(syncIdentityService.Identity, payload);
+        }
 
-                    switch (modificationCommand.EntityState)
-                    {
-                        case EntityState.Detached:
-                            break;
-                        case EntityState.Unchanged:
-                            break;
-                        case EntityState.Deleted:
-                            commands = EFSyncFrameworkService.AppendDeleteOperation(modificationCommand);
-                            break;
-                        case EntityState.Modified:
-                            commands = EFSyncFrameworkService.AppendUpdateOperation(modificationCommand);
-                            break;
-                        case EntityState.Added:
-                            commands = EFSyncFrameworkService.AppendInsertOperation(modificationCommand);
-                            break;
-                    }
-                    List<Parameters> parameters = GetParameters(modificationCommand);
+        private ModificationCommandData ToCommandData(ModificationCommand modificationCommand, int affectedRows, string alias, bool captureRowChanges)
+        {
+            var commandDataService = this.CurrentContext.Context.GetService<IModificationCommandToCommandDataService>();
+            IEnumerable<EfSqlCommandData> commands = null;
+            switch (modificationCommand.EntityState)
+            {
+                case EntityState.Deleted:
+                    commands = commandDataService.AppendDeleteOperation(modificationCommand);
+                    break;
+                case EntityState.Modified:
+                    commands = commandDataService.AppendUpdateOperation(modificationCommand);
+                    break;
+                case EntityState.Added:
+                    commands = commandDataService.AppendInsertOperation(modificationCommand);
+                    break;
+            }
+            List<Parameters> parameters = GetParameters(modificationCommand);
+            return captureRowChanges
+                ? new ModificationCommandDataWithRowChange(parameters, commands, affectedRows, alias, GetRowChange(modificationCommand))
+                : new ModificationCommandData(parameters, commands, affectedRows, alias);
+        }
 
-                    ModificationCommandData modificationCommandData = captureRowChanges
-                        ? new ModificationCommandDataWithRowChange(parameters, commands, AffectedRows, alias, GetRowChange(modificationCommand))
-                        : new ModificationCommandData(parameters, commands, AffectedRows, alias);
-                    DeltaRoute route = routes.FirstOrDefault(r => r.Handles(modificationCommand.TableName, modificationCommand.Schema));
-                    if (route == null)
-                    {
-                        modifications.Add(modificationCommandData);
-                    }
-                    else
-                    {
-                        if (!routedModifications.TryGetValue(route, out var routeModifications))
-                            routedModifications[route] = routeModifications = new List<ModificationCommandData>();
-                        routeModifications.Add(modificationCommandData);
-                    }
+        private RowChange GetRowChangeWithOriginals(ModificationCommand modificationCommand)
+        {
+            var change = GetRowChange(modificationCommand);
+            if (change?.Operation == RowChangeOperation.Update)
+            {
+                foreach (IColumnModification column in modificationCommand.ColumnModifications)
+                {
+                    if (!column.IsKey && column.IsWrite)
+                        change.Originals.Add(new RowColumn(column.ColumnName, ToProviderValue(column, column.OriginalValue)));
                 }
             }
+            return change;
+        }
 
-            // Without routes this is the original behaviour: one delta per SaveChanges on the default store.
-            var deltas = new List<(DeltaRoute Route, IDelta Delta)>();
-            if (modifications.Count > 0 || routes.Count == 0)
-                deltas.Add((null, DeltaStore.CreateDelta(syncIdentityService.Identity, ToPayload(modifications, captureRowChanges))));
-            foreach (var routed in routedModifications)
-                deltas.Add((routed.Key, routed.Key.DeltaStore.CreateDelta(syncIdentityService.Identity, ToPayload(routed.Value, captureRowChanges))));
-            return deltas;
+        private IReadOnlyList<DeltaRoute> Routes => (this.CurrentContext.Context as IRoutedClientSyncDatabase)?.Routes ?? new List<DeltaRoute>();
+
+        private SyncDeltaOptions DeltaOptions => (this.CurrentContext.Context as SyncFrameworkDbContext)?.DeltaOptions ?? new SyncDeltaOptions();
+
+        private bool WritesRowChanges => DeltaOptions.Format == DeltaFormat.RowChanges;
+
+        /// <summary>
+        /// How far this device has pulled on each route, read before the change is saved: what it had seen when it made the change.
+        /// </summary>
+        private async Task<Dictionary<string, string>> GetLastSeenIndexesAsync(CancellationToken cancellationToken)
+        {
+            var result = new Dictionary<string, string>();
+            if (!WritesRowChanges)
+                return result;
+            result[""] = await DeltaStore.GetLastProcessedDeltaAsync(syncIdentityService.Identity, cancellationToken).ConfigureAwait(false);
+            foreach (var route in Routes)
+                result[route.Name] = await route.DeltaStore.GetLastProcessedDeltaAsync(syncIdentityService.Identity, cancellationToken).ConfigureAwait(false);
+            return result;
         }
 
         /// <summary>
@@ -365,6 +395,9 @@ namespace BIT.Data.Sync.EfCore
                 {
                     item.Value = columnModification.OriginalValue;
                 }
+                // The payload cannot carry an enum type; send what the database stores.
+                if (item.Value is Enum value)
+                    item.Value = columnModification.TypeMapping.Converter?.ConvertToProvider(value) ?? Convert.ChangeType(value, Enum.GetUnderlyingType(value.GetType()));
                 parameters.Add(item);
             }
 

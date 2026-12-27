@@ -11,6 +11,8 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 - `OrderScenarioTests`: a mobile order app with an office client and three offline phones, lost connections and repeated pushes (#44). Tests marked `KnownIssue` show open problems and fail once the problem is fixed, so the mark gets removed.
 - GitHub Actions workflow that runs the core and EF Core tests on every pull request, with SQL Server, PostgreSQL and MySQL.
 
+- Delta format 2, turned on with `AddRowChangeDeltas`: a delta carries the changed rows, their original values, the last index the device had seen and the schema version, and no SQL. The receiver builds its own commands, only for tables and columns of its model and only by primary key, so no delta generators are needed (#50, #29).
+- `AddRowChangeDeltas(acceptSqlDeltas: false)` refuses deltas in format 1, which run SQL text of the sender. By default clients keep writing format 1 and reading both, so turn format 2 on once every client has this version (#50).
 - `DeltaProcessorBase.DeltaProblem`: tells the application when an update or delete matches no row, or a delta fails, and lets it stop or continue (#48).
 - `EfDeltaProcessor.TrackAppliedDeltas` (on by default) remembers the applied deltas in a new table, `BitSyncAppliedDeltas`, in the data database. Turn it off when the database user may not create tables (#46).
 - `SyncFrameworkDbContext.UseDeltaOutbox` (on by default) saves each change and its delta in one transaction, through a new table, `BitSyncOutbox`, in the data database. Turn it off when the database user may not create tables (#71).
@@ -28,6 +30,8 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   - MySQL: ``ALTER TABLE `Deltas` MODIFY `DeltaId` varchar(128) NULL; CREATE UNIQUE INDEX `IX_Deltas_DeltaId` ON `Deltas` (`DeltaId`);``
 
 ### Fixed
+- Saving a row with an enum column failed while delta tracking was on (#50).
+- Dates and binary data in format 1 deltas were applied as text or refused. They are now read back as they were saved, to the millisecond, also from deltas that are already stored (#50).
 - An app closed between saving a change and saving its delta kept a change that never synced. A transaction that was rolled back left a delta that did (#71).
 - A push repeated after a lost reply was stored twice, and other clients then failed on the second copy. Delta stores now keep one copy per `DeltaId` and the repeated push succeeds (#45).
 - With two pushes at once, a client could pull the higher index before the lower one was saved and never receive the lower one. Indexes now become visible in order (#47).

@@ -23,14 +23,19 @@ namespace BIT.Data.Sync.EfCore.Tests.OrderScenario
     /// skipped without the connection strings that <see cref="AllDatabaseTests"/> uses.
     /// </summary>
     [NonParallelizable]
-    [TestFixture("SQLite")]
-    [TestFixture("SqlServer"), Category("RequiresDatabaseServer")]
-    [TestFixture("Postgres"), Category("RequiresDatabaseServer")]
-    [TestFixture("MySQL"), Category("RequiresDatabaseServer")]
+    [TestFixture("SQLite", DeltaFormat.Sql)]
+    [TestFixture("SQLite", DeltaFormat.RowChanges)]
+    [TestFixture("SqlServer", DeltaFormat.Sql)]
+    [TestFixture("SqlServer", DeltaFormat.RowChanges)]
+    [TestFixture("Postgres", DeltaFormat.Sql)]
+    [TestFixture("Postgres", DeltaFormat.RowChanges)]
+    [TestFixture("MySQL", DeltaFormat.Sql)]
+    [TestFixture("MySQL", DeltaFormat.RowChanges)]
     public class EveryDatabaseTests
     {
         private const string NodeId = "Orders";
         private readonly string engine;
+        private readonly DeltaFormat format;
         private OrderAppWorld world;
         private MemoryDeltaStore serverStore;
         private SyncFrameworkServer server;
@@ -38,9 +43,10 @@ namespace BIT.Data.Sync.EfCore.Tests.OrderScenario
         private IServiceProvider writer;
         private DbContextOptions dataOptions;
 
-        public EveryDatabaseTests(string engine)
+        public EveryDatabaseTests(string engine, DeltaFormat format)
         {
             this.engine = engine;
+            this.format = format;
         }
 
         [SetUp]
@@ -55,7 +61,7 @@ namespace BIT.Data.Sync.EfCore.Tests.OrderScenario
                     Assert.Ignore($"Set {engine}SyncFrameworkTestCnx and {engine}SyncFrameworkTestDeltaCnx to run this test on {engine}.");
             }
 
-            world = new OrderAppWorld();
+            world = new OrderAppWorld(format);
             writer = null;
             data ??= world.ConnectionString("target-data");
             deltas ??= world.ConnectionString("target-deltas");
@@ -142,6 +148,39 @@ namespace BIT.Data.Sync.EfCore.Tests.OrderScenario
         }
 
         [Test]
+        public async Task EveryKindOfValueArrivesAsItWasSaved()
+        {
+            var sample = new Sample
+            {
+                Flag = true, Small = 7, Number = -42, Big = long.MaxValue, Money = 12345.67m, Ratio = 0.1, Reference = Guid.NewGuid(),
+                When = new DateTime(2026, 12, 27, 10, 20, 30, DateTimeKind.Utc), Kind = SampleKind.Second, Text = "Café \"ñ\" 'x' \\ 漢字", Data = new byte[] { 0, 1, 255 }
+            };
+            var problems = await ApplyAsync(c => c.AddRange(sample, new Sample { When = sample.When }), c => { var s = c.Samples.Single(x => x.Id == sample.Id); s.OptionalNumber = 5; s.Text = null; s.Flag = false; });
+            Assert.IsEmpty(problems);
+
+            using var context = NewContext();
+            Assert.AreEqual(2, context.Samples.Count());
+            var actual = context.Samples.Single(s => s.Id == sample.Id);
+            Assert.AreEqual((false, (short)7, -42, long.MaxValue, 12345.67m, 0.1, sample.Reference), (actual.Flag, actual.Small, actual.Number, actual.Big, actual.Money, actual.Ratio, actual.Reference));
+            Assert.AreEqual((sample.When.Ticks, SampleKind.Second, 5, (string)null), (actual.When.Ticks, actual.Kind, actual.OptionalNumber, actual.Text));
+            CollectionAssert.AreEqual(sample.Data, actual.Data);
+        }
+
+        [TestCase(DateTimeKind.Unspecified)]
+        [TestCase(DateTimeKind.Local)]
+        public async Task ADateWithoutTimeZoneKeepsItsWallClock(DateTimeKind kind)
+        {
+            var before1970 = new DateTime(1969, 7, 20, 20, 17, 40, kind);
+            // PostgreSQL has no local dates in its default column type.
+            if (engine == "Postgres" && kind == DateTimeKind.Local)
+                Assert.Ignore("Not a value that a PostgreSQL column of this model stores.");
+            await ApplyAsync(c => c.Add(new Sample { When = before1970 }));
+
+            using var context = NewContext();
+            Assert.AreEqual(before1970.Ticks, context.Samples.Single().When.Ticks);
+        }
+
+        [Test]
         public async Task AChangeAndItsDeltaAreSavedTogether()
         {
             using (var context = NewContext())
@@ -224,6 +263,8 @@ namespace BIT.Data.Sync.EfCore.Tests.OrderScenario
             }
             collection.AddSingleton(typeof(ISequencePrefixStrategy), new YearSequencePrefixStrategy());
             collection.AddSingleton(typeof(ISequenceService), typeof(EfSequenceService));
+            if (format == DeltaFormat.RowChanges)
+                collection.AddRowChangeDeltas("1", acceptSqlDeltas: false);
             return collection.BuildServiceProvider();
         }
 

@@ -73,6 +73,9 @@ namespace BIT.Data.Sync.EfCore
                 {
 
                     DbCommandParameter.Value = DBNull.Value;
+                    // SQL Server takes a null without a type for text, which it does not store in a binary column.
+                    if (ModificationCommandParameter.CrlType == "System.Byte[]")
+                        DbCommandParameter.DbType = DbType.Binary;
                 }
                 else
                 {
@@ -84,7 +87,7 @@ namespace BIT.Data.Sync.EfCore
                     }
                     else
                     {
-                        DbCommandParameter.Value = ModificationCommandParameter.Value;
+                        DbCommandParameter.Value = FromPayload(ModificationCommandParameter.Value, ModificationCommandParameter.CrlType);
                     }
                     Debug.WriteLine("After casting");
                     Debug.WriteLine($"ParameterName:{DbCommandParameter.ParameterName}--Value:{DbCommandParameter.Value}--GetType:{DbCommandParameter.Value.GetType()}--DbType:{DbCommandParameter.DbType}");
@@ -92,6 +95,40 @@ namespace BIT.Data.Sync.EfCore
                 }
 
                 dbCommand.Parameters.Add(DbCommandParameter);
+            }
+        }
+
+        /// <summary>
+        /// Format 1 is written by DataContractJsonSerializer, which turns some types into others: a date into the text
+        /// "/Date(milliseconds+offset)/", binary data into a list of numbers. Turns them back into the type of the parameter.
+        /// </summary>
+        private static object FromPayload(object value, string clrType)
+        {
+            var c = System.Globalization.CultureInfo.InvariantCulture;
+            switch (clrType)
+            {
+                case "System.DateTime" when value is string text && text.StartsWith("/Date(", StringComparison.Ordinal):
+                    string content = text.Substring(6, text.IndexOf(')') - 6);
+                    // The sign of the offset; a sign at the start belongs to the milliseconds.
+                    int sign = content.LastIndexOfAny(new[] { '+', '-' });
+                    var utc = DateTime.UnixEpoch.AddMilliseconds(long.Parse(sign > 0 ? content.Substring(0, sign) : content, c));
+                    if (sign <= 0)
+                        return utc;
+                    int offset = int.Parse(content.Substring(sign + 1), c);
+                    var difference = new TimeSpan(offset / 100, offset % 100, 0);
+                    return DateTime.SpecifyKind(content[sign] == '-' ? utc - difference : utc + difference, DateTimeKind.Unspecified);
+                case "System.Byte[]" when value is System.Collections.IEnumerable items && !(value is byte[]) && !(value is string):
+                    return items.Cast<object>().Select(item => Convert.ToByte(item, c)).ToArray();
+                case "System.TimeSpan" when value is string text:
+                    return System.Xml.XmlConvert.ToTimeSpan(text);
+                case "System.Decimal" when !(value is decimal):
+                    return Convert.ToDecimal(value, c);
+                case "System.Double" when !(value is double):
+                    return Convert.ToDouble(value, c);
+                case "System.Single" when !(value is float):
+                    return Convert.ToSingle(value, c);
+                default:
+                    return value;
             }
         }
 
@@ -199,14 +236,9 @@ namespace BIT.Data.Sync.EfCore
                         if (track)
                             appliedDeltas.Add(connection, transaction, delta);
 
-                        List<ModificationCommandData> modificationsData = this.GetDeltaOperations<List<ModificationCommandData>>(delta);
-                        if (System.Diagnostics.Debugger.IsAttached)
+                        foreach (var command in CreateCommands(connection, delta))
                         {
-                            WriteModificationsDataToDebugConsole(modificationsData);
-                        }
-                        foreach (ModificationCommandData modificationCommandData in modificationsData)
-                        {
-                            using IDbCommand dbCommand = CreateDbCommand(CurrentDbEngine, delta, connection, modificationCommandData);
+                            using IDbCommand dbCommand = command;
                             dbCommand.Transaction = transaction;
                             currentCommand = dbCommand.CommandText;
                             Debug.WriteLine($"Command:{currentCommand}--{delta.Identity}");
@@ -233,6 +265,33 @@ namespace BIT.Data.Sync.EfCore
                 }
                 OnProcessedDelta(new ProcessedDeltaEventArgs(delta, false));
             }
+        }
+
+        private ModelRowChangeCommands rowChangeCommands;
+
+        // The commands of a delta, created one at a time so each can be disposed after it ran.
+        private IEnumerable<IDbCommand> CreateCommands(IDbConnection connection, IDelta delta)
+        {
+            var data = this.Decompress(delta.Operation);
+            if (DeltaPayload.TryRead(data, out var payload))
+            {
+                if (_dBContext == null)
+                    throw new InvalidOperationException("Row changes can only be applied by a processor that was created with a DbContext, because its model says which tables and columns exist.");
+                rowChangeCommands ??= new ModelRowChangeCommands(_dBContext);
+                foreach (var change in payload.Changes)
+                    yield return rowChangeCommands.Create((DbConnection)connection, change);
+                yield break;
+            }
+
+            if ((_dBContext as BIT.EfCore.Sync.SyncFrameworkDbContext)?.DeltaOptions.AcceptSqlDeltas == false)
+                throw new InvalidOperationException("It is in format 1, which carries SQL text, and this database accepts only row changes.");
+            var modificationsData = this.DeSerialize<List<ModificationCommandData>>(data);
+            if (System.Diagnostics.Debugger.IsAttached)
+            {
+                WriteModificationsDataToDebugConsole(modificationsData);
+            }
+            foreach (ModificationCommandData modificationCommandData in modificationsData)
+                yield return CreateDbCommand(CurrentDbEngine, delta, connection, modificationCommandData);
         }
 
         private AppliedDeltasTable GetAppliedDeltasTable(IDbConnection connection, IDbTransaction callerTransaction, bool callerOwnsTransaction)
