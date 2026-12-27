@@ -30,6 +30,7 @@
   <ItemGroup>
     <ProjectReference Include="..\..\BIT.Data.Sync.AspNetCore\BIT.Data.Sync.AspNetCore.csproj" />
     <ProjectReference Include="..\..\BIT.Data.Sync\BIT.Data.Sync.csproj" />
+    <ProjectReference Include="..\..\BIT.Data.Sync.Console\BIT.Data.Sync.Console.csproj" />
     <ProjectReference Include="..\..\EntityFrameworkCore\BIT.Data.Sync.EfCore.MySql\BIT.Data.Sync.EfCore.MySql.csproj" />
     <ProjectReference Include="..\..\EntityFrameworkCore\BIT.Data.Sync.EfCore.Sqlite\BIT.Data.Sync.EfCore.Sqlite.csproj" />
     <ProjectReference Include="..\..\EntityFrameworkCore\BIT.Data.Sync.EfCore.SqlServer\BIT.Data.Sync.EfCore.SqlServer.csproj" />

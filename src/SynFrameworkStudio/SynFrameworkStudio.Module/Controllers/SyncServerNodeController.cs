@@ -70,8 +70,10 @@ namespace SynFrameworkStudio.Module.Controllers
 
             try
             {
-                await SyncServer.Nodes.FirstOrDefault().DeltaStore.PurgeDeltaStoreAsync(default);
                 var currentNode = this.View.CurrentObject as ServerNode;
+                var serverNode = SyncServer.Nodes.FirstOrDefault(n => n.NodeId == currentNode?.NodeId)
+                    ?? throw new UserFriendlyException($"The node '{currentNode?.NodeId}' is not running on this server.");
+                await serverNode.DeltaStore.PurgeDeltaStoreAsync(default);
                 this.View.ObjectSpace.Delete(currentNode.Events);
                 this.View.ObjectSpace.CommitChanges();
             }

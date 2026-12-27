@@ -13,12 +13,12 @@ namespace BIT.Data.Sync.Server
     /// </summary>
     public sealed class TableReference
     {
-        public TableReference(string table, IEnumerable<string> columns, string principalTable, IEnumerable<string> principalColumns, ReferenceDelete onDelete = ReferenceDelete.Restrict)
+        public TableReference(string table, IReadOnlyList<string> columns, string principalTable, IReadOnlyList<string> principalColumns, ReferenceDelete onDelete = ReferenceDelete.Restrict)
         {
             Table = table ?? throw new ArgumentNullException(nameof(table));
-            Columns = columns.ToList();
+            Columns = columns;
             PrincipalTable = principalTable ?? throw new ArgumentNullException(nameof(principalTable));
-            PrincipalColumns = principalColumns.ToList();
+            PrincipalColumns = principalColumns;
             OnDelete = onDelete;
             if (Columns.Count == 0 || Columns.Count != PrincipalColumns.Count)
                 throw new ArgumentException($"The reference from '{table}' to '{principalTable}' needs as many columns as the key of '{principalTable}'.");

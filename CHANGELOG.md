@@ -7,7 +7,24 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## [Unreleased]
 
+---
+
+## [BIT.Data.Sync 4.0.0 · EF Core packages 10.1.0] — 2026-12-27
+
+The server now finds conflicts, knows its devices, and starts new ones from a snapshot. The core goes to 4.0.0 because a pull throws another
+exception type and deltas reach their store at another moment; see Changed. What is new on the server is off until you turn it on.
+
 ### Added
+- `SyncCoordinator`: checks every push for conflicts, holds only the change in question, and sends the decision to every device (#61, #62). `PushOperationResponse.HeldDeltas` lists what waits. Needs row changes.
+- `SyncPolicies`: one shared policy, special ones for some nodes, and rules per table and field; from code or a JSON file, changeable while the server runs (#70). Closed records (#55), late work (#53), the oldest app version with an optional converter (#56), and clock differences (#54).
+- Device states: active, late, expired and blocked, with `BlockDeviceAsync`, `UnblockDeviceAsync` and `ExtendDeviceAsync` (#52).
+- `SqliteSnapshotBuilder` and `FileSyncSnapshotStore` on the server, `InitializeAsync` on the device (#57, #58, #59).
+- `SyncCoordinator.PurgeAsync` and `PurgeAfterDays`: remove deltas that every active device and the snapshot have, with a dry run and an archive (#60).
+- `BIT.Data.Sync.Console`: a console for any ASP.NET Core app with `MapSyncConsole` (#65, #66).
+- `SyncFramework.Server`: the command `syncframework`, a server with its console, as a `dotnet tool` (#63).
+- `ISyncAgent`, `PromptSyncAgent` and `SyncAgentRunner`: an agent that proposes or decides conflicts, by table (#67).
+- `SyncSigner`, `SigningSyncClient` and `ISyncKeyStore`: signed deltas and snapshots (part of #68).
+- `EfSyncServerNode.Create`, `AddSyncMaintenance` and `RowChangeOperation.Upsert`.
 - `OrderScenarioTests`: a mobile order app with an office client and three offline phones, lost connections and repeated pushes (#44). Tests marked `KnownIssue` show open problems and fail once the problem is fixed, so the mark gets removed.
 - GitHub Actions workflow that runs the core and EF Core tests on every pull request, with SQL Server, PostgreSQL and MySQL.
 
@@ -23,6 +40,9 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 - `SyncFrameworkDbContext.UseDeltaOutbox` (on by default) saves each change and its delta in one transaction, through a new table, `BitSyncOutbox`, in the data database. Turn it off when the database user may not create tables (#71).
 - `IDeltaOutbox.FlushDeltasAsync`: moves waiting deltas to their delta stores. A push does it first (#71).
 
+### Removed
+- The pages of `SyncFramework.Dashboard`. The console replaces them; its export replaces Replay, which copied deltas and did not rebuild data (#63).
+
 ### Changed
 - Inside a transaction of the application, the delta reaches the delta store at the next save or push after the commit, no longer during `SaveChanges` (#71).
 - When the delta store fails, `SaveChanges` succeeds, because the change and its delta are safe in the outbox. The next save or push tries again, and a push throws the error (#71).
@@ -35,6 +55,7 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   - MySQL: ``ALTER TABLE `Deltas` MODIFY `DeltaId` varchar(128) NULL; CREATE UNIQUE INDEX `IX_Deltas_DeltaId` ON `Deltas` (`DeltaId`);``
 
 ### Fixed
+- Studio: Purge Deltas cleared the first node instead of the selected one (#64).
 - `EfDeltaStore.GetDeltaAsync` compared the delta id with the index and never found a delta (#51).
 - Saving a row with an enum column failed while delta tracking was on (#50).
 - Dates and binary data in format 1 deltas were applied as text or refused. They are now read back as they were saved, to the millisecond, also from deltas that are already stored (#50).

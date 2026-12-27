@@ -2,17 +2,17 @@
 
 A C# library for synchronizing data between databases using [delta encoding](https://en.wikipedia.org/wiki/Delta_encoding).
 
-## Current Version: 10.0.0
+## Current Version: 10.1.0
 
 **Target Framework:** .NET 10.0
 
 | Component       | Version  |
 |-----------------|----------|
-| EF Core         | 10.0.0   |
-| PostgreSQL      | 10.0.0   |
-| MySQL (Oracle)  | 10.0.1   |
-| SQLite          | 10.0.0   |
-| SQL Server      | 10.0.0   |
+| EF Core         | 10.1.0   |
+| PostgreSQL      | 10.1.0   |
+| MySQL (Oracle)  | 10.1.0   |
+| SQLite          | 10.1.0   |
+| SQL Server      | 10.1.0   |
 
 ---
 
@@ -51,6 +51,9 @@ SyncFramework replaces EF Core's internal `BatchExecutor` with a custom one that
 | Package | Description | Link |
 |---|---|---|
 | `BIT.Data.Sync` | Core interfaces and base classes | [![NuGet](https://img.shields.io/nuget/v/BIT.Data.Sync.svg)](https://www.nuget.org/packages/BIT.Data.Sync/) |
+| `BIT.Data.Sync.AspNetCore` | Sync server over HTTP, device login, maintenance | [![NuGet](https://img.shields.io/nuget/v/BIT.Data.Sync.AspNetCore.svg)](https://www.nuget.org/packages/BIT.Data.Sync.AspNetCore/) |
+| `BIT.Data.Sync.Console` | Console for a sync server | [![NuGet](https://img.shields.io/nuget/v/BIT.Data.Sync.Console.svg)](https://www.nuget.org/packages/BIT.Data.Sync.Console/) |
+| `SyncFramework.Server` | Server with its console, as a `dotnet tool` | [![NuGet](https://img.shields.io/nuget/v/SyncFramework.Server.svg)](https://www.nuget.org/packages/SyncFramework.Server/) |
 | `BIT.Data.Sync.EfCore` | EF Core implementation | [![NuGet](https://img.shields.io/nuget/v/BIT.Data.Sync.EfCore.svg)](https://www.nuget.org/packages/BIT.Data.Sync.EfCore/) |
 | `BIT.Data.Sync.EfCore.Npgsql` | PostgreSQL support | [![NuGet](https://img.shields.io/nuget/v/BIT.Data.Sync.EfCore.Npgsql.svg)](https://www.nuget.org/packages/BIT.Data.Sync.EfCore.Npgsql/) |
 | `BIT.Data.Sync.EfCore.MySql` | MySQL support (official Oracle driver) | [![NuGet](https://img.shields.io/nuget/v/BIT.Data.Sync.EfCore.MySql.svg)](https://www.nuget.org/packages/BIT.Data.Sync.EfCore.MySql/) |
@@ -163,6 +166,77 @@ services.AddRowChangeDeltas(schemaVersion: "1");
 
 Create keys on the device, such as a `Guid`. Auto-increment keys collide between offline devices, and SQL Server refuses a row that brings its own.
 
+### Conflicts, policies and devices
+
+A `SyncCoordinator` checks every push before it is stored. After a device pushed and pulled, it has the same data as the others, also while one of its changes waits for a decision. It needs row changes (`AddRowChangeDeltas`, above).
+
+```csharp
+var policies = SyncPolicies.FromFile("policies.json");
+
+var node = EfSyncServerNode.Create("Orders", o => o.UseNpgsql(connectionString), new SyncCoordinatorOptions
+{
+    Policies = policies,
+    References = SyncReferences.FromModel(appDbContext.Model),   // so an order without its customer is found
+});
+builder.Services.AddSyncServerWithNodes(node);
+```
+
+| It finds | What happens |
+|---|---|
+| Two devices changed different fields of a row | Both are kept |
+| Two devices changed the same field | The rule of the field or table decides: `Ask`, `KeepCurrent`, `TakeIncoming` or `PreferDevices` |
+| A change of a deleted row, a delete of a changed row | The same rules |
+| A delete of a row in use, a duplicate key, a missing related row | Waits for a decision, or for the missing row |
+| A change to a closed record, for example `Status` = `Invoiced` | `ClosedWhen` and `ClosedChanges` |
+| Work of a device that was away for too long | Taken where nobody else changed anything. It never wins by a rule |
+
+One policy is shared by all nodes, and some nodes can have a special one that lists only what is different:
+
+```json
+{
+  "Shared": { "LateAfterDays": 7, "ExpiredAfterDays": 30, "Tables": { "Orders": { "Conflicts": "Ask", "Fields": { "Status": "PreferDevices" }, "PreferDevices": ["Desks"] } } },
+  "Special": { "Field sales": { "ExpiredAfterDays": 60 } },
+  "Nodes": { "Van 1": "Field sales" }
+}
+```
+
+The console shows each setting with its source. From code: `coordinator.GetConflictsAsync`, `ResolveAsync`, `GetDevicesAsync`, `BlockDeviceAsync`, `ExtendDeviceAsync`, `Policy.Explain()`.
+
+Sync quantities as movements, not as totals: two phones that each sell one unit write two rows of -1, which never conflict.
+
+One server process handles a node at a time.
+
+### Start devices from a snapshot
+
+A new device can start from a finished SQLite database instead of every change ever made:
+
+```csharp
+// Server
+node.Snapshots = new FileSyncSnapshotStore("snapshots/orders");
+node.SnapshotBuilder = new SqliteSnapshotBuilder(node, "snapshots/orders-work", (options, services) => new AppDbContext(options, services), schemaVersion: "1");
+builder.Services.AddSyncMaintenance();   // keeps the snapshot current
+
+// Device
+var result = await context.InitializeAsync();
+```
+
+`InitializeAsync` sends the changes of the device first, continues broken downloads, and keeps a backup until the new database works. A device that can catch up only pulls. With `PurgeAfterDays` in the policy, the server also removes deltas that every active device and the snapshot have.
+
+### Let an agent help with conflicts
+
+An agent can look at what no rule settles. It only picks one of the two versions, for the row or for single fields, so it cannot write anything else. A person approves its proposals unless the policy of the table says `"Agent": "Decide"`.
+
+```csharp
+builder.Services.AddSyncAgent(new PromptSyncAgent("my-model", async (system, message, cancellationToken) =>
+{
+    var answer = await myModelClient.AskAsync(system, message, cancellationToken);   // any provider
+    return (answer.Text, $"{answer.Tokens} tokens");
+}), new SyncAgentOptions { Instructions = "A delivered order is never cancelled." });
+builder.Services.AddSyncMaintenance();
+```
+
+The values of the rows in conflict are sent to the model that you connect. Tables are off until a policy or the console turns them on.
+
 ### Which tables a device may write
 
 With device login on, and clients that write row changes (`AddRowChangeDeltas`), a node can check what each device changes:
@@ -197,32 +271,34 @@ await b.PullAsync();   // b now has "Hello"
 
 ---
 
-## Dashboard
+## Console
 
-`src/Tools/SyncFramework.Dashboard` is a Blazor Server admin UI for managing sync server nodes.
+Conflicts, devices, snapshots, the agent, policies and history of a sync server, in the browser.
+
+![Conflicts, with sample data](docs/screenshots/console-conflicts.png)
+![Nodes, with sample data](docs/screenshots/console-nodes.png)
+
+**In your own server**, with the login that it has:
 
 ```bash
-cd src/Tools/SyncFramework.Dashboard
-ASPNETCORE_ENVIRONMENT=Development dotnet run
-# Open http://localhost:5000
+dotnet add package BIT.Data.Sync.Console
 ```
 
-| Page | Route | Description |
-|---|---|---|
-| Nodes | `/` | View all active nodes and delta counts |
-| Add Node | `/nodes/add` | Spin up a new node (Memory or SQLite) |
-| Replay | `/nodes/{id}/replay` | Replay a node's deltas into a SQLite file |
+```csharp
+app.MapSyncConsole("/sync-console").RequireAuthorization("Administrators");
+```
 
-### Screenshots
+Without `RequireAuthorization` it answers only during development, on the computer that it runs on.
 
-**Nodes — overview of all active sync nodes**
-![Nodes page](docs/screenshots/dashboard-nodes.png)
+**As a tool**, a complete server with the console, for trying things out or for a small installation:
 
-**Add Node — spin up a new node with store type selection**
-![Add Node page](docs/screenshots/dashboard-add-node-filled.png)
+```bash
+dotnet tool install -g SyncFramework.Server
+syncframework --node Orders
+# Devices: http://localhost:5200/sync/   Console: http://localhost:5200/
+```
 
-**Replay — apply a node's deltas into a local SQLite file**
-![Replay page](docs/screenshots/dashboard-replay.png)
+It keeps its nodes, policies and changes in `./syncframework-data`. Its console answers only browsers on the same computer, so do not put it behind a proxy. Devices need a login when `appsettings.json` in that folder has `SyncDevices`.
 
 ---
 
@@ -271,7 +347,7 @@ When opening a PR or making a commit that changes behavior:
 - `IDeltaStore.PurgeAsync` — bulk delete deltas older than a given date
 
 ### Fixed
-- Replay page now handles empty delta stores without crashing
+- The console now handles empty delta stores without crashing
 ```
 
 ---

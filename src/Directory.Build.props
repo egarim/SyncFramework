@@ -10,12 +10,12 @@
 
 	<PropertyGroup Label="BIT.Data.Sync">
 		<BitDataSyncNetStandardVersion>net10.0</BitDataSyncNetStandardVersion>
-		<BitDataSyncNugetVersion>3.0.0</BitDataSyncNugetVersion>
+		<BitDataSyncNugetVersion>4.0.0</BitDataSyncNugetVersion>
 	</PropertyGroup>
 
 	<PropertyGroup Label="BIT.Data.Sync.EfCore">
 		<EfCoreTargetFramework>net10.0</EfCoreTargetFramework>
-		<EfCoreNugetVersion>10.0.0</EfCoreNugetVersion>
+		<EfCoreNugetVersion>10.1.0</EfCoreNugetVersion>
 		<EfCoreVersion>10.0.14</EfCoreVersion>
 	</PropertyGroup>
 

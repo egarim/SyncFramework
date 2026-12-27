@@ -1,0 +1,50 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+	<PropertyGroup>
+		<TargetFramework>$(BitDataSyncNetStandardVersion)</TargetFramework>
+		<Configurations>Debug;Release</Configurations>
+		<PackageTags>Entity Framework Core entity-framework-core EF Data O/RM EntityFramework EntityFrameworkCore EFCore Data-Synchronization, DevExpress XPO</PackageTags>
+		<Description>A console for a SyncFramework server: conflicts, devices, snapshots, agent and policies. Add it to an ASP.NET Core app with app.MapSyncConsole().</Description>
+		<DebugType>Full</DebugType>
+		<DebugSymbols>True</DebugSymbols>
+		<PackageLicenseFile>LICENSE.txt</PackageLicenseFile>
+		<PackageRequireLicenseAcceptance>True</PackageRequireLicenseAcceptance>
+		<IncludeSymbols>False</IncludeSymbols>
+		<Platforms>AnyCPU;x64</Platforms>
+	</PropertyGroup>
+	<!--Nuget Generation Section Start-->
+	<PropertyGroup Condition="'$(Configuration)' == 'Release'">
+		<GeneratePackageOnBuild>true</GeneratePackageOnBuild>
+		<AssemblyName>BIT.Data.Sync.Console.v$(BitDataSyncNugetVersion)</AssemblyName>
+		<Version>$(BitDataSyncNugetVersion)</Version>
+		<PackageId>BIT.Data.Sync.Console</PackageId>
+	</PropertyGroup>
+	<!--Nuget Generation Section End-->
+	<!--Nuget Reference Section Start-->
+	<ItemGroup>
+		<FrameworkReference Include="Microsoft.AspNetCore.App" />
+	</ItemGroup>
+	<ItemGroup>
+		<ProjectReference Include="..\BIT.Data.Sync\BIT.Data.Sync.csproj" />
+	</ItemGroup>
+	<ItemGroup>
+		<EmbeddedResource Include="wwwroot\**" LogicalName="%(Filename)%(Extension)" />
+		<None Update="wwwroot\geist-license.txt" Pack="true" PackagePath="\" />
+	</ItemGroup>
+	<!--NugetProject ReferencesSection End-->
+	<!-- Copies the package to a local feed on Windows; skipped where USERPROFILE is not set (macOS, Linux, CI), where the path would be /Documents. -->
+	<Target Name="CopyPackage" AfterTargets="Pack" Condition="'$(USERPROFILE)' != ''">
+		<Copy SourceFiles="bin\$(ConfigurationName)\$(PackageId).$(PackageVersion).nupkg" DestinationFolder="$(USERPROFILE)\Documents\MyNugets\" />
+	</Target>
+	<ItemGroup>
+		<None Include="..\..\README.md" Link="README.md" Pack="true" PackagePath="\" />
+	</ItemGroup>
+	<ItemGroup>
+		<None Update="LICENSE.txt">
+			<PackagePath>\</PackagePath>
+			<Pack>True</Pack>
+		</None>
+	</ItemGroup>
+  
+
+</Project>

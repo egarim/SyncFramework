@@ -19,7 +19,7 @@ namespace BIT.Data.Sync.EfCore.Sqlite
     /// Keeps a SQLite database with the result of every delta of a node, and publishes copies of it for devices to start from.
     /// Each run applies only the deltas since the last one.
     /// </summary>
-    public sealed class SqliteSnapshotBuilder
+    public sealed class SqliteSnapshotBuilder : ISyncSnapshotBuilder
     {
         private const string Identity = "(snapshot)";
         private readonly SyncServerNode node;
