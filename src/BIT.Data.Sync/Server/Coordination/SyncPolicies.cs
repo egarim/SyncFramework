@@ -149,7 +149,46 @@ namespace BIT.Data.Sync.Server
 
         /// <summary>Replaces the policies. Decisions already made do not change.</summary>
         /// <exception cref="ArgumentException">The settings contradict each other; the old ones stay.</exception>
-        public void Update(SyncPolicySettings settings) => current = new Snapshot(Validated(settings), current.Version + 1);
+        public void Update(SyncPolicySettings settings)
+        {
+            current = new Snapshot(Validated(settings), current.Version + 1);
+            Changed?.Invoke(this, EventArgs.Empty);
+        }
+
+        /// <summary>The policies were replaced, for example from the console.</summary>
+        public event EventHandler Changed;
+
+        /// <summary>
+        /// Reads the policies from a JSON file, and writes them back when they change. Without the file the defaults apply.
+        /// </summary>
+        public static SyncPolicies FromFile(string path)
+        {
+            var policies = new SyncPolicies(System.IO.File.Exists(path) ? Parse(System.IO.File.ReadAllText(path)) : null);
+            policies.Changed += (_, _) =>
+            {
+                System.IO.File.WriteAllText(path + ".new", policies.ToJson());
+                System.IO.File.Move(path + ".new", path, true);
+            };
+            return policies;
+        }
+
+        public string ToJson() => System.Text.Json.JsonSerializer.Serialize(Settings, new System.Text.Json.JsonSerializerOptions(SyncJson.Options) { WriteIndented = true });
+
+        public static SyncPolicySettings Parse(string json) => SyncJson.Read<SyncPolicySettings>(json);
+
+        /// <summary>Changes what the agent may do with a table, in the policy that the node uses.</summary>
+        public void SetAgentMode(string nodeId, string table, AgentMode mode)
+        {
+            // A copy: the settings that apply now must not change halfway.
+            var settings = Parse(ToJson());
+            var policy = settings.Nodes.TryGetValue(nodeId, out var name) ? settings.Special[name] : settings.Shared;
+            policy.Tables ??= new Dictionary<string, TablePolicy>();
+            string key = policy.Tables.Keys.FirstOrDefault(k => string.Equals(k, table, StringComparison.OrdinalIgnoreCase)) ?? table;
+            if (!policy.Tables.TryGetValue(key, out var found) || found == null)
+                policy.Tables[key] = found = new TablePolicy();
+            found.Agent = mode;
+            Update(settings);
+        }
 
         /// <summary>The policy of a node, with every setting filled in.</summary>
         public EffectivePolicy For(string nodeId) => new EffectivePolicy(current.Settings, current.Version, nodeId);

@@ -61,6 +61,16 @@ namespace BIT.Data.Sync.Server
         /// </summary>
         public ISyncSnapshotStore Snapshots { get; set; }
 
+        /// <summary>
+        /// Gets or sets what makes the snapshots; null when something else does.
+        /// </summary>
+        public ISyncSnapshotBuilder SnapshotBuilder { get; set; }
+
+        /// <summary>
+        /// Gets or sets what gets the deltas before the retention policy removes them; null to only remove them.
+        /// </summary>
+        public Func<IReadOnlyList<IDelta>, CancellationToken, Task> PurgeArchive { get; set; }
+
         public event EventHandler<NodeSavingDeltaEventArgs> NodeSavingDelta;
         public event EventHandler<NodeSavedDeltaEventArgs> NodeSavedDelta;
         public event EventHandler<NodeProcessingDeltaEventArgs> NodeProcessingDelta;

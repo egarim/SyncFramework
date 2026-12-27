@@ -3,8 +3,21 @@
     <TargetFramework>net10.0</TargetFramework>
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
+    <!-- dotnet tool install -g SyncFramework.Server, then: syncframework -->
+    <PackAsTool>true</PackAsTool>
+    <ToolCommandName>syncframework</ToolCommandName>
+    <PackageId>SyncFramework.Server</PackageId>
+    <Version>$(BitDataSyncNugetVersion)</Version>
+    <IsPackable>true</IsPackable>
+    <Description>A SyncFramework server with its console, as one command. Nodes keep their data in SQLite.</Description>
+    <PackageLicenseFile>LICENSE.txt</PackageLicenseFile>
   </PropertyGroup>
   <ItemGroup>
+    <None Include="..\..\..\README.md" Link="README.md" Pack="true" PackagePath="\" />
+    <None Update="LICENSE.txt" Pack="true" PackagePath="\" />
+  </ItemGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\..\BIT.Data.Sync.Console\BIT.Data.Sync.Console.csproj" />
     <ProjectReference Include="..\..\BIT.Data.Sync.AspNetCore\BIT.Data.Sync.AspNetCore.csproj" />
     <ProjectReference Include="..\..\EntityFrameworkCore\BIT.Data.Sync.EfCore.Sqlite\BIT.Data.Sync.EfCore.Sqlite.csproj" />
     <ProjectReference Include="..\..\EntityFrameworkCore\BIT.Data.Sync.EfCore\BIT.Data.Sync.EfCore.csproj" />

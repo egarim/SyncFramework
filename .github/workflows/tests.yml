@@ -49,8 +49,25 @@ jobs:
       # Only the packages and their tests: the Studio needs a DevExpress feed.
       - name: Wait for SQL Server
         run: timeout 120 bash -c 'until (echo > /dev/tcp/localhost/1433) 2>/dev/null; do sleep 2; done; sleep 10'
-      - name: Build the Dashboard
-        run: dotnet build src/Tools/SyncFramework.Dashboard/SyncFramework.Dashboard.csproj -v quiet
+      - name: Install the tool from its package and use it
+        run: |
+          dotnet pack src/Tools/SyncFramework.Dashboard/SyncFramework.Dashboard.csproj -c Release -o /tmp/tool -v quiet
+          ls -la /tmp/tool
+          mkdir /tmp/run && cd /tmp/run
+          dotnet tool install SyncFramework.Server --tool-path /tmp/bin --source /tmp/tool
+          start() { /tmp/bin/syncframework --node Orders > log.txt 2>&1 & pid=$!; curl -sf --retry 30 --retry-delay 1 --retry-all-errors http://localhost:5200/api/nodes -o /dev/null || { cat log.txt; exit 1; }; }
+          start
+          curl -sf http://localhost:5200/ | grep -q app.js
+          curl -sf http://localhost:5200/app.js -o /dev/null
+          curl -sf -H 'X-Sync-Console: 1' -H 'Content-Type: application/json' -d '{"id":"Second node"}' http://localhost:5200/api/nodes
+          test "$(curl -s -o /dev/null -w '%{http_code}' -H 'Content-Type: application/json' -d '{"id":"Third"}' http://localhost:5200/api/nodes)" = 400
+          test "$(curl -s -o /dev/null -w '%{http_code}' -H 'Host: sync.example.com' http://localhost:5200/api/nodes)" = 403
+          curl -sf -H 'NodeId: Orders' 'http://localhost:5200/sync/Fetch?startIndex=-1&identity=Phone1' | grep -q '"Success":true'
+          kill $pid; wait $pid || true
+          start
+          curl -sf http://localhost:5200/api/nodes | tee /dev/stderr | grep -q 'Second node'
+          curl -sf http://localhost:5200/api/nodes/Orders/overview | grep -q Phone1
+          kill $pid
       - name: Core tests
         run: dotnet test src/Tests/BIT.Data.Sync.Tests/BIT.Data.Sync.Tests.csproj --logger "console;verbosity=normal"
       - name: EF Core tests
