@@ -73,6 +73,9 @@ namespace BIT.Data.Sync.EfCore
                 {
 
                     DbCommandParameter.Value = DBNull.Value;
+                    // SQL Server takes a null without a type for text, which it does not store in a binary column.
+                    if (ModificationCommandParameter.CrlType == "System.Byte[]")
+                        DbCommandParameter.DbType = DbType.Binary;
                 }
                 else
                 {
