@@ -269,6 +269,8 @@ namespace BIT.Data.Sync.Server
                 // Also with nothing left: its index says from when on the device has the server's version.
                 work.Deltas.Add(new Delta(delta) { Operation = SerializationHelper.CompressCore(read.Payload.Serialize()) });
             }
+            if (read.Changed)
+                judged.Repair.Rows.AddRange(judged.Accepted.Select(a => new RepairRow(a)));
             if (judged.Repair.Rows.Count > 0)
                 work.Repairs.Add(judged.Repair);
 
@@ -490,8 +492,23 @@ namespace BIT.Data.Sync.Server
 
         private sealed class RepairRow
         {
-            public string Table { get; set; }
-            public List<RowColumn> Keys { get; set; }
+            public RepairRow()
+            {
+            }
+
+            public RepairRow(RowChange change)
+            {
+                Row = new RowChange { Table = change.Table, Operation = RowChangeOperation.Delete, Keys = change.Keys };
+            }
+
+            /// <summary>The table and keys.</summary>
+            public RowChange Row { get; set; }
+
+            [System.Text.Json.Serialization.JsonIgnore]
+            public string Table => Row.Table;
+
+            [System.Text.Json.Serialization.JsonIgnore]
+            public List<RowColumn> Keys => Row.Keys;
 
             /// <summary>The device made the row and the server did not take it.</summary>
             public bool NewRow { get; set; }

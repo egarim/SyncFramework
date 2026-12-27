@@ -94,7 +94,7 @@ namespace BIT.Data.Sync.Server
                         await work.Rows.ApplyAsync(accepted, Pending, delta.Identity, Now, cancellationToken).ConfigureAwait(false);
                     }
                     // The device that wants them back does not have them any more either.
-                    result.Repair.Rows.AddRange(verdict.Also.Select(a => new RepairRow { Table = a.Table, Keys = a.Keys }));
+                    result.Repair.Rows.AddRange(verdict.Also.Select(a => new RepairRow(a)));
                 }
                 result.Changed |= verdict.Dropped || !ReferenceEquals(verdict.Accepted, change);
                 result.Waiting.AddRange(verdict.Waiting);
@@ -111,9 +111,8 @@ namespace BIT.Data.Sync.Server
                 bool taken = verdict.Accepted != null || verdict.Dropped;
                 if (verdict.Refresh || verdict.Waiting.Count > 0 || verdict.Settled.Count > 0)
                 {
-                    var repaired = new RepairRow
+                    var repaired = new RepairRow(change)
                     {
-                        Table = change.Table, Keys = change.Keys,
                         NewRow = !taken && (change.Operation == RowChangeOperation.Insert || change.Operation == RowChangeOperation.Upsert),
                         KeyTaken = verdict.Waiting.Any(w => w.Type == ConflictType.DuplicateKey),
                         Deleted = !taken && change.Operation == RowChangeOperation.Delete
