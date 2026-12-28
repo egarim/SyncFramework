@@ -1,7 +1,7 @@
 name: Publish to NuGet
 
 # Started by hand, because a published version cannot be taken back. Sends the packages of a GitHub release, exactly as they are there.
-# Needs the repository secret NUGET_API_KEY.
+# Uses Trusted Publishing, so there is no key to keep: nuget.org has a policy for this repository, this file and the environment "nuget".
 on:
   workflow_dispatch:
     inputs:
@@ -11,21 +11,29 @@ on:
 
 permissions:
   contents: read
+  id-token: write
 
 jobs:
   publish:
     runs-on: ubuntu-latest
+    environment: nuget
     timeout-minutes: 10
     steps:
       - uses: actions/setup-dotnet@v4
         with:
           dotnet-version: 10.0.x
-      - name: Publish
+      - name: Download the packages
         env:
           GH_TOKEN: ${{ github.token }}
-          NUGET_API_KEY: ${{ secrets.NUGET_API_KEY }}
           TAG: ${{ inputs.tag }}
-        run: |
-          test -n "$NUGET_API_KEY" || { echo "Add the repository secret NUGET_API_KEY first."; exit 1; }
-          gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --pattern '*.nupkg' --dir packages
-          dotnet nuget push 'packages/*.nupkg' --source https://api.nuget.org/v3/index.json --api-key "$NUGET_API_KEY" --skip-duplicate
+        run: gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --pattern '*.nupkg' --dir packages && ls -l packages
+      # The key that this returns works for one hour.
+      - name: Log in to nuget.org
+        id: login
+        uses: NuGet/login@v1
+        with:
+          user: egarim
+      - name: Publish
+        env:
+          NUGET_API_KEY: ${{ steps.login.outputs.NUGET_API_KEY }}
+        run: dotnet nuget push 'packages/*.nupkg' --source https://api.nuget.org/v3/index.json --api-key "$NUGET_API_KEY" --skip-duplicate
